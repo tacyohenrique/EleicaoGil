@@ -1,75 +1,80 @@
-import { useEffect, useMemo, useState, useRef } from "react";
-import { api } from "../../api/client";
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError, mensagemDeErro } from "../../api/client";
+import { Situacao } from "../../components/Situacao";
+import { contarChapas, nomeDoStatus } from "../../textos";
 import type { Turma } from "../../types";
+import { PainelMesario, type Acao } from "./PainelMesario";
+import { guardarTurma, lerTurma, type SessaoDaUrna } from "./sessao";
+import { Votacao } from "./Votacao";
 
-type Intervalo = { cooldownSeconds: number; remainingSeconds: number };
-type IniciarResp = Intervalo & { token: string; turmaId: number };
+type IniciarResp = { token: string; cooldownSeconds: number; remainingSeconds: number };
 
-export default function Urna() {
-  const voteAudioRef = useRef<HTMLAudioElement | null>(null);
+/** Tempo mínimo do "Voto registrado!", mesmo com a espera entre votos desligada */
+const AVISO_MINIMO_SEGUNDOS = 2;
 
+const ERROS_DO_MESARIO = {
+  INVALID_PIN: "PIN incorreto. Confira o número da turma.",
+  TURMA_ENCERRADA: "Esta turma já foi encerrada."
+};
+
+/** Impede o botão voltar de sair da votação. */
+function usePrenderNaTela(presa: boolean) {
   useEffect(() => {
-    const a = new Audio("/sounds/confirma-urna.mp3");
-    a.preload = "auto";
-    a.volume = 1.0;
-    voteAudioRef.current = a;
-    return () => {
-      try { voteAudioRef.current?.pause(); } catch {}
-      voteAudioRef.current = null;
-    };
-  }, []);
+    if (!presa) return;
+    const segurar = () => window.history.pushState(window.history.state, "");
+    segurar();
+    window.addEventListener("popstate", segurar);
+    return () => window.removeEventListener("popstate", segurar);
+  }, [presa]);
+}
 
-  const playVoteSound = () => {
-    try {
-      const a = voteAudioRef.current;
-      if (!a) return;
-      a.currentTime = 0;
-      a.play().catch(() => {});
-    } catch {}
-  };
+type Props = { sessao: SessaoDaUrna | null; onSessao: (sessao: SessaoDaUrna | null) => void };
 
-  const [turmas, setTurmas] = useState<Turma[]>([]);
-  const [loading, setLoading] = useState(false);
+export default function Urna({ sessao, onSessao }: Props) {
+  const [turmas, setTurmas] = useState<Turma[] | null>(null);
+  const [turmaId, setTurmaId] = useState(() => sessao?.turmaId ?? lerTurma());
   const [erro, setErro] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [painelAberto, setPainelAberto] = useState(false);
 
-  const [selectedId, setSelectedId] = useState<number | "">("");
-  const [urnaToken, setUrnaToken] = useState<string | null>(null);
-  const [chapaSelecionada, setChapaSelecionada] = useState<number | null>(null);
-
-  // overlay de privacidade pós-voto
+  const [escolhida, setEscolhida] = useState<number | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [votoConfirmado, setVotoConfirmado] = useState(false);
-  const [cooldown, setCooldown] = useState(0);
+  const [espera, setEspera] = useState(0);
+  const [duracao, setDuracao] = useState(0);
+  const [fim, setFim] = useState(0);
+  const som = useRef<HTMLAudioElement | null>(null);
 
-  const [msg, setMsg] = useState<string | null>(null);
+  const turma = turmas?.find((t) => t.id === turmaId);
+  usePrenderNaTela(Boolean(sessao));
 
-  // painel do mesário
-  const [mesarioOpen, setMesarioOpen] = useState(false);
-  const [mesarioPin, setMesarioPin] = useState("");
+  useEffect(() => {
+    som.current = new Audio("/sounds/confirma-urna.mp3");
+    void carregar();
+  }, []);
 
-  const selected = useMemo(() => turmas.find((t) => t.id === selectedId), [turmas, selectedId]);
+  function tocarSom() {
+    if (!som.current) return;
+    som.current.currentTime = 0;
+    som.current.play().catch(() => {});
+  }
 
   async function carregar() {
-    setLoading(true);
-    setErro(null);
     try {
-      const data = await api<Turma[]>("/public/turmas", { method: "GET" });
-      setTurmas(data);
-    } catch (e: any) {
-      setErro(e?.message || "Falha ao carregar turmas.");
-    } finally {
-      setLoading(false);
+      const lista = await api<Turma[]>("/public/turmas");
+      setTurmas(lista);
+      setErro(null);
+      if (!sessao) return;
+      const atual = lista.find((t) => t.id === sessao.turmaId);
+      if (!atual || atual.status === "ENCERRADA") sair("A votação desta turma foi encerrada.");
+    } catch (e) {
+      setErro(mensagemDeErro(e));
     }
   }
 
-  useEffect(() => { carregar(); }, []);
-
-  const [duracao, setDuracao] = useState(0);
-  const [fim, setFim] = useState(0);
-
   function aguardar(total: number, segundos = total) {
     setDuracao(total);
-    setCooldown(segundos);
+    setEspera(segundos);
     setFim(segundos > 0 ? Date.now() + segundos * 1000 : 0);
   }
 
@@ -77,7 +82,7 @@ export default function Urna() {
     if (!fim) return;
     const timer = window.setInterval(() => {
       const segundos = Math.max(0, Math.ceil((fim - Date.now()) / 1000));
-      setCooldown(segundos);
+      setEspera(segundos);
       if (!segundos) {
         setVotoConfirmado(false);
         setFim(0);
@@ -86,407 +91,206 @@ export default function Urna() {
     return () => window.clearInterval(timer);
   }, [fim]);
 
-  async function iniciar() {
-    if (!selectedId) return;
-    setMsg(null);
+  function limparVotacao() {
+    setEscolhida(null);
+    setVotoConfirmado(false);
+    aguardar(0);
+  }
+
+  function sair(aviso: string) {
+    limparVotacao();
+    onSessao(null);
     setErro(null);
+    setMsg(aviso);
+    if (document.fullscreenElement) void document.exitFullscreen();
+  }
+
+  /** A pessoa continua na tela de votação, mas só o mesário consegue seguir. */
+  function pedirPin(aviso: string) {
+    limparVotacao();
+    if (sessao) onSessao({ ...sessao, token: null });
+    setErro(aviso);
+  }
+
+  async function agir(acao: Acao, pin: string) {
+    if (!turmaId) return null;
     try {
-      const resp = await api<IniciarResp>("/urna/iniciar", {
+      const resp = await api<IniciarResp>(`/urna/${acao}`, {
         method: "POST",
-        body: JSON.stringify({ turmaId: selectedId, pin: mesarioPin })
+        body: JSON.stringify({ turmaId, pin })
       });
-      setUrnaToken(resp.token);
-      aguardar(resp.cooldownSeconds, resp.remainingSeconds);
-      setMsg("Urna liberada para votação.");
-      await carregar();
-    } catch (e: any) {
-      setErro(parseApiError(e?.message));
+      setPainelAberto(false);
+      setMsg(null);
+      setErro(null);
+      if (acao === "iniciar") {
+        limparVotacao();
+        onSessao({ turmaId, token: resp.token });
+        aguardar(resp.cooldownSeconds, resp.remainingSeconds);
+        // Nem todo navegador deixa. A tela de votação funciona do mesmo jeito.
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+      if (acao === "reiniciar") sair("Votação pausada. Para continuar, abra o painel e digite o PIN.");
+      if (acao === "encerrar") sair("Votação encerrada.");
+      if (acao === "reabrir") setMsg("Turma reaberta. Abra o painel e inicie a votação para liberar a urna.");
+      void atualizarTurmas();
+      return null;
+    } catch (e) {
+      void atualizarTurmas();
+      return mensagemDeErro(e, ERROS_DO_MESARIO);
     }
   }
 
+  /** Atualiza a situação sem mostrar erro: a ação que veio antes já deu certo ou já explicou a falha. */
+  async function atualizarTurmas() {
+    await api<Turma[]>("/public/turmas").then(setTurmas, () => {});
+  }
+
   async function confirmarVoto() {
-    if (enviando || !urnaToken || cooldown > 0 || !chapaSelecionada) return;
+    if (enviando || !sessao?.token || espera > 0 || !escolhida) return;
     setErro(null);
-    setMsg(null);
-
     setEnviando(true);
-
     try {
-      const voto = await api<{ ok: true; cooldownSeconds: number }>("/urna/votar", {
+      const voto = await api<{ cooldownSeconds: number }>("/urna/votar", {
         method: "POST",
-        headers: { Authorization: `Bearer ${urnaToken}` },
-        body: JSON.stringify({ chapaId: chapaSelecionada })
+        headers: { Authorization: `Bearer ${sessao.token}` },
+        body: JSON.stringify({ chapaId: escolhida })
       });
-
-      playVoteSound();
-      setChapaSelecionada(null);
-      setVotoConfirmado(voto.cooldownSeconds > 0);
-      aguardar(voto.cooldownSeconds);
-      await carregar();
-    } catch (e: any) {
-      setErro(parseApiError(e?.message));
-      try {
-        const parsed = JSON.parse(e?.message);
-        if (parsed?.error === "UNAUTHENTICATED") {
-          setUrnaToken(null);
-          setChapaSelecionada(null);
-          setErro("Sessão expirada. Peça ao mesário para retomar a votação.");
-        }
-        if (parsed?.error === "COOLDOWN") {
-          setChapaSelecionada(null);
-          setErro(null);
-          setVotoConfirmado(false);
-          aguardar(parsed.cooldownSeconds, parsed.remainingSeconds);
-        }
-      } catch {}
+      tocarSom();
+      setEscolhida(null);
+      setVotoConfirmado(true);
+      aguardar(Math.max(voto.cooldownSeconds, AVISO_MINIMO_SEGUNDOS));
+    } catch (e) {
+      tratarFalhaDoVoto(e);
     } finally {
       setEnviando(false);
     }
   }
 
-  async function encerrar(pin2: string) {
-    if (!selectedId) return;
-    setErro(null);
-    setMsg(null);
-    try {
-      await api<{ ok: true }>("/urna/encerrar", {
-        method: "POST",
-        body: JSON.stringify({ turmaId: selectedId, pin: pin2 })
-      });
-      setUrnaToken(null);
-      setChapaSelecionada(null);
-      setVotoConfirmado(false);
-      aguardar(0);
-      setMsg("Votação encerrada.");
-      await carregar();
-    } catch (e: any) {
-      setErro(parseApiError(e?.message));
+  function tratarFalhaDoVoto(e: unknown) {
+    const { codigo = "", dados = {} } = e instanceof ApiError ? e : {};
+    switch (codigo) {
+      case "COOLDOWN":
+        setEscolhida(null);
+        return aguardar(dados.cooldownSeconds ?? 1, dados.remainingSeconds ?? 1);
+      case "PIN_TROCADO":
+        return pedirPin("O PIN desta turma mudou. O voto não foi registrado.");
+      case "UNAUTHENTICATED":
+        return pedirPin("O tempo da urna acabou. O voto não foi registrado.");
+      case "TURMA_NAO_ABERTA":
+        return pedirPin("A votação foi pausada. O voto não foi registrado.");
+      case "TURMA_ENCERRADA":
+      case "NOT_FOUND":
+        void atualizarTurmas();
+        return sair("A votação desta turma foi encerrada. O último voto não foi registrado.");
+      case "INVALID_CHAPA":
+        setEscolhida(null);
+        void atualizarTurmas();
+        return setErro("As chapas mudaram. Escolha de novo.");
+      default:
+        // Sem resposta, o voto pode ter entrado. Tentar de novo às cegas contaria duas vezes.
+        return setErro("Não deu para saber se o voto entrou. Chame o mesário antes de tentar de novo.");
     }
   }
 
-  async function reiniciarSessao(pin2: string) {
-    if (!selectedId) return;
-    setErro(null);
+  function escolherTurma(id: number | null) {
+    setTurmaId(id);
+    guardarTurma(id);
     setMsg(null);
-    try {
-      await api<{ ok: true }>("/urna/reiniciar", {
-        method: "POST",
-        body: JSON.stringify({ turmaId: selectedId, pin: pin2 })
-      });
-      setUrnaToken(null);
-      aguardar(0);
-      setVotoConfirmado(false);
-      setChapaSelecionada(null);
-      setMsg("Sessão reiniciada. Digite o PIN novamente para liberar nova votação.");
-    } catch (e: any) {
-      setErro(parseApiError(e?.message));
-    }
+    setErro(null);
   }
 
-  async function reabrirTurma(pin2: string) {
-    if (!selectedId) return;
-    setErro(null);
-    setMsg(null);
-    try {
-      await api<{ ok: true }>("/urna/reabrir", {
-        method: "POST",
-        body: JSON.stringify({ turmaId: selectedId, pin: pin2 })
-      });
-      setUrnaToken(null);
-      aguardar(0);
-      setVotoConfirmado(false);
-      setChapaSelecionada(null);
-      setMsg("Turma reaberta. Digite o PIN e clique em 'Iniciar votação' para liberar.");
-      await carregar();
-    } catch (e: any) {
-      setErro(parseApiError(e?.message));
-    }
+  const painel = painelAberto && turma && (
+    <PainelMesario
+      turma={turma}
+      presa={Boolean(sessao)}
+      liberada={Boolean(sessao?.token)}
+      onAcao={agir}
+      onFechar={() => setPainelAberto(false)}
+    />
+  );
+
+  if (sessao && turma) {
+    return (
+      <>
+        <Votacao
+          turma={turma}
+          liberada={Boolean(sessao.token)}
+          escolhida={escolhida}
+          onEscolher={setEscolhida}
+          onConfirmar={confirmarVoto}
+          enviando={enviando}
+          votoConfirmado={votoConfirmado}
+          espera={espera}
+          duracao={duracao}
+          erro={erro}
+          onMesario={() => setPainelAberto(true)}
+        />
+        {painel}
+      </>
+    );
   }
 
-  const statusBadge = (s: Turma["status"]) => {
-    if (s === "ABERTA") return <span className="badge badge-open">ABERTA</span>;
-    if (s === "ENCERRADA") return <span className="badge badge-closed">ENCERRADA</span>;
-    return <span className="badge badge-wait">NÃO INICIADA</span>;
-  };
+  if (sessao) {
+    return (
+      <main className="container">
+        {erro ? (
+          <div className="error row" role="alert">
+            {erro}
+            <button type="button" className="btn btn-outline btn-sm" onClick={carregar}>Tentar de novo</button>
+          </div>
+        ) : <p className="page-subtitle">Abrindo a votação...</p>}
+      </main>
+    );
+  }
 
   return (
-    <div className="container">
-      <div className="grid">
-        {/* ── Seleção de turma ── */}
-        <div className="col-12 card">
-          <div className="row">
-            <div>
-              <p className="page-title" style={{ marginBottom: 2 }}>Modo Urna</p>
-              <p className="page-subtitle">Eleitor: escolha a chapa e confirme. Mesário: libere e controle pelo painel.</p>
-            </div>
-            <button className="btn btn-outline btn-sm" onClick={carregar} disabled={loading}>
-              Atualizar
-            </button>
+    <main className="container">
+      <div className="card pilha">
+        <div className="row">
+          <div>
+            <h1 className="page-title">Urna</h1>
+            <p className="page-subtitle">Mesário: escolha a turma e libere a votação com o PIN.</p>
           </div>
-
-          {erro && <div className="error" style={{ marginTop: 10 }}>{erro}</div>}
-          {msg  && <div className="success" style={{ marginTop: 10 }}>{msg}</div>}
-
-          <div style={{ marginTop: 14 }}>
-            <label>Turma</label>
-            <select
-              className="input"
-              disabled={enviando}
-              value={selectedId}
-              onChange={(e) => {
-                const v = e.target.value;
-                setSelectedId(v ? Number(v) : "");
-                setUrnaToken(null);
-                aguardar(0);
-                setVotoConfirmado(false);
-                setChapaSelecionada(null);
-                setMesarioPin("");
-                setMesarioOpen(false);
-                setMsg(null);
-                setErro(null);
-              }}
-            >
-              <option value="">Selecione...</option>
-              {turmas.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.nome} {t.periodo ? `(${t.periodo})` : ""} — {t.status}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="row" style={{ marginTop: 12 }}>
-            <div>
-              {selected ? (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  {statusBadge(selected.status)}
-                  <span style={{ color: "var(--muted)", fontSize: 13 }}>
-                    {selected.chapas.length} chapa(s)
-                  </span>
-                </div>
-              ) : (
-                <span style={{ color: "var(--muted)", fontSize: 13 }}>Nenhuma turma selecionada.</span>
-              )}
-            </div>
-            <button
-              className="btn btn-outline urna-mesario"
-              onClick={() => setMesarioOpen(true)}
-              disabled={enviando || !selectedId}
-            >
-              Painel do mesário
-            </button>
-          </div>
+          <button type="button" className="btn btn-outline btn-sm" onClick={carregar}>Atualizar</button>
         </div>
 
-        {/* ── Chapas ── */}
-        {selected && (
-          <div className="col-12 card" style={{ position: "relative", overflow: "hidden" }}>
+        {erro && <div className="error" role="alert">{erro}</div>}
+        {msg && <div className="success" role="status">{msg}</div>}
 
-            {/* OVERLAY DE PRIVACIDADE — cobre as chapas durante o cooldown */}
-            {cooldown > 0 && (
-              <div style={{
-                position: "absolute",
-                inset: 0,
-                background: "var(--surface)",
-                zIndex: 10,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 12,
-                borderRadius: "var(--radius)",
-              }}>
-                {votoConfirmado && <div style={{ fontSize: 56 }}>✅</div>}
-                <div style={{ fontWeight: 800, fontSize: 22, color: "var(--blue-dark)" }}>
-                  {votoConfirmado ? "Voto registrado!" : "Aguarde o próximo voto"}
-                </div>
-                <div style={{ color: "var(--muted)", fontSize: 14 }}>
-                  Próximo eleitor em {cooldown}s…
-                </div>
-                <div style={{
-                  width: 180,
-                  height: 6,
-                  background: "var(--border)",
-                  borderRadius: 99,
-                  overflow: "hidden",
-                  marginTop: 4,
-                }}>
-                  <div style={{
-                    height: "100%",
-                    background: "var(--blue)",
-                    borderRadius: 99,
-                    width: `${Math.min(100, Math.max(0, cooldown / Math.max(1, duracao) * 100))}%`,
-                    transition: "width 1s linear",
-                  }} />
-                </div>
-              </div>
-            )}
+        <div>
+          <label htmlFor="turma">Turma</label>
+          <select id="turma" className="input" value={turma ? turma.id : ""}
+            onChange={(e) => escolherTurma(Number(e.target.value) || null)}>
+            <option value="">{turmas || erro ? "Selecione..." : "Carregando..."}</option>
+            {turmas?.map((t) => (
+              <option key={t.id} value={t.id}>{t.nome} ({t.periodo}): {nomeDoStatus(t.status)}</option>
+            ))}
+          </select>
+        </div>
 
-            <div className="row" style={{ marginBottom: 14 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>
-                  Chapas — {selected.nome} {statusBadge(selected.status)}
-                </h3>
-                <p className="page-subtitle">Selecione UMA chapa e confirme.</p>
-              </div>
+        <div className="row">
+          {turma ? (
+            <div className="marcas">
+              <Situacao status={turma.status} />
+              <span className="page-subtitle">{contarChapas(turma.chapas.length)}</span>
             </div>
+          ) : (
+            <span className="page-subtitle">Nenhuma turma selecionada.</span>
+          )}
+          <button type="button" className="btn btn-primary" onClick={() => setPainelAberto(true)} disabled={!turma}>
+            Painel do mesário
+          </button>
+        </div>
 
-            <div className="grid">
-              {selected.chapas.map((c) => {
-                const isSel = chapaSelecionada === c.id;
-                return (
-                  <div key={c.id} className="col-6">
-                    <button
-                      className={`card card-select urna-chapa ${isSel ? "selected" : ""}`}
-                      style={{ width: "100%" }}
-                      onClick={() => setChapaSelecionada(c.id)}
-                      disabled={enviando || !urnaToken || cooldown > 0 || selected.status === "ENCERRADA"}
-                    >
-                      <div className="urna-chapa-title">{c.nome_chapa}</div>
-                      <div className="urna-chapa-body">
-                        <div className="urna-cargo">Representante</div>
-                        <div className="urna-nome">{c.representante}</div>
-                        <div className="urna-cargo" style={{ marginTop: 10 }}>Vice</div>
-                        <div className="urna-nome">{c.vice}</div>
-                      </div>
-                      <div className={`urna-hint ${isSel ? "sel" : ""}`}>
-                        {isSel ? "✓ Selecionada" : "Toque/clique para selecionar"}
-                      </div>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div style={{ marginTop: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-              <button
-                className="btn btn-primary big"
-                onClick={confirmarVoto}
-                disabled={enviando || !urnaToken || cooldown > 0 || selected.status === "ENCERRADA" || !chapaSelecionada}
-              >
-                {enviando ? "Registrando…" : "Confirmar voto"}
-              </button>
-              {!urnaToken && (
-                <span style={{ color: "var(--muted)", fontSize: 13 }}>
-                  Mesário: abra o painel e libere com o PIN.
-                </span>
-              )}
-            </div>
-
-            {mesarioOpen && (
-              <MesarioModal
-                pin={mesarioPin}
-                setPin={setMesarioPin}
-                onClose={() => { setMesarioOpen(false); setMesarioPin(""); }}
-                sessaoAtiva={Boolean(urnaToken)}
-                turmaStatus={selected.status}
-                onIniciar={async () => { await iniciar(); setMesarioOpen(false); setMesarioPin(""); }}
-                onReiniciar={async () => { await reiniciarSessao(mesarioPin); setMesarioOpen(false); setMesarioPin(""); }}
-                onReabrir={async () => { await reabrirTurma(mesarioPin); setMesarioOpen(false); setMesarioPin(""); }}
-                onEncerrar={async () => { await encerrar(mesarioPin); setMesarioOpen(false); setMesarioPin(""); }}
-                canAct={Boolean(selectedId)}
-              />
-            )}
-          </div>
+        {turma && (
+          <ul className="conferir-chapas">
+            {turma.chapas.map((c) => (
+              <li key={c.id}><b>{c.nome_chapa}</b>: {c.representante} e {c.vice}</li>
+            ))}
+          </ul>
         )}
       </div>
-    </div>
-  );
-}
-
-function parseApiError(raw: string) {
-  try {
-    const j = JSON.parse(raw);
-    if (j?.error === "INVALID_PIN") return "PIN inválido.";
-    if (j?.error === "TURMA_NAO_ABERTA") return "Peça ao mesário para iniciar a votação.";
-    if (j?.error === "TURMA_ENCERRADA") return "Esta turma está encerrada.";
-    if (j?.error === "TOO_MANY_ATTEMPTS") return `Muitas tentativas. Aguarde ${j.retryAfterSeconds ?? ""}s.`;
-    if (j?.error === "COOLDOWN") return `Aguarde ${j.remainingSeconds ?? ""}s para o próximo voto.`;
-    return j?.error || raw;
-  } catch {
-    return raw;
-  }
-}
-
-function MesarioModal(props: {
-  pin: string;
-  setPin: (v: string) => void;
-  onClose: () => void;
-  onIniciar: () => Promise<void>;
-  onReiniciar: () => Promise<void>;
-  onReabrir: () => Promise<void>;
-  onEncerrar: () => Promise<void>;
-  sessaoAtiva: boolean;
-  canAct: boolean;
-  turmaStatus: Turma["status"];
-}) {
-  const { pin, setPin, onClose, onIniciar, onReiniciar, onReabrir, onEncerrar, canAct, turmaStatus } = props;
-  const [busy, setBusy] = useState(false);
-  const emAndamento = turmaStatus === "ABERTA" && props.sessaoAtiva;
-  const disabled = busy || !canAct || !pin;
-
-  const wrap = (fn: () => Promise<void>) => async () => {
-    setBusy(true);
-    try { await fn(); } finally { setBusy(false); }
-  };
-
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="row" style={{ marginBottom: 14 }}>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 17, color: "var(--blue-dark)" }}>Painel do Mesário</div>
-            <div style={{ color: "var(--muted)", fontSize: 13 }}>Digite o PIN da turma para executar ações.</div>
-          </div>
-          <button className="btn btn-outline btn-sm" onClick={onClose} disabled={busy}>Fechar</button>
-        </div>
-
-        <label>PIN da turma</label>
-        <input
-          className="input"
-          value={pin}
-          onChange={(e) => setPin(e.target.value)}
-          type="password"
-          placeholder="000000"
-          inputMode="numeric"
-        />
-
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
-          <button
-            className={emAndamento ? "btn btn-muted" : "btn btn-primary"}
-            disabled={disabled || turmaStatus === "ENCERRADA" || emAndamento}
-            onClick={wrap(onIniciar)}
-          >
-            {emAndamento ? "Votação em andamento" : turmaStatus === "ABERTA" ? "Retomar votação" : "Iniciar votação"}
-          </button>
-
-          <button className="btn btn-muted" disabled={disabled || !props.sessaoAtiva} onClick={wrap(onReiniciar)}>
-            Reiniciar sessão
-          </button>
-
-          <button
-            className="btn btn-outline"
-            disabled={disabled || turmaStatus !== "ENCERRADA"}
-            onClick={wrap(async () => {
-              if (!window.confirm("Reabrir turma? Os votos já computados serão mantidos.")) return;
-              await onReabrir();
-            })}
-          >
-            Reabrir votação
-          </button>
-
-          <button
-            className="btn btn-danger"
-            disabled={disabled}
-            onClick={wrap(async () => {
-              if (!window.confirm("Encerrar votação? Não será mais possível votar.")) return;
-              await onEncerrar();
-            })}
-          >
-            Encerrar votação
-          </button>
-        </div>
-      </div>
-    </div>
+      {painel}
+    </main>
   );
 }
