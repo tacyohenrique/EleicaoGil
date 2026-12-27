@@ -1,5 +1,7 @@
 # EleicaoGil
 
+**Português** · [English](README.en.md)
+
 Aplicação de votação escolar para eleger representantes e vices por turma. O painel administrativo cadastra as chapas, gera PINs de mesário e exporta a apuração em PDF. A urna registra votos presenciais. O painel do aluno mostra o resultado da própria turma depois do encerramento.
 
 ## Desenvolvimento local
@@ -85,7 +87,7 @@ Em `server` e `web`, rode `npm ci` seguido de `npm run build`. Em `web`, rode `n
 
 Guarde arquivos `.env`, bancos SQLite, volumes e uploads fora do Git. O sistema foi pensado para uma eleição escolar acompanhada por um mesário. Para usar fora da rede local, configure HTTPS, faça backups e revise a política de acesso a dados dos alunos.
 
-O [CI](https://github.com/Thz081/EleicaoGil/actions/workflows/ci.yml) repete essas verificações em paralelo nos PRs para `main`, nos pushes para `main` e por acionamento manual. Para reproduzir a etapa do Compose na raiz, sem iniciar serviços, rode:
+O [CI](https://github.com/tacyohenrique/EleicaoGil/actions/workflows/ci.yml) repete essas verificações em paralelo nos PRs para `main`, nos pushes para `main` e por acionamento manual. Para reproduzir a etapa do Compose na raiz, sem iniciar serviços, rode:
 
 ```bash
 JWT_SECRET="$(openssl rand -hex 32)" ADMIN_RESET_PIN="$(openssl rand -hex 8)" docker compose config --quiet
