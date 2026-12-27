@@ -169,7 +169,8 @@ adminRouter.post("/turmas/:id/regen-pin", async (req: AuthedRequest, res) => {
   if (!Number.isFinite(turmaId)) return res.status(400).json({ error: "INVALID_ID" });
   const pin = generatePin6();
   const pinHash = await hashPin(pin);
-  db.prepare("UPDATE turmas SET pin_hash=?, pin_hint=NULL WHERE id=?").run(pinHash, turmaId);
+  const { changes } = db.prepare("UPDATE turmas SET pin_hash=?, pin_hint=NULL WHERE id=?").run(pinHash, turmaId);
+  if (changes === 0) return res.status(404).json({ error: "NOT_FOUND" });
   audit(req, "REGERAR_PIN", `turmaId=${turmaId}`);
   res.json({ pin });
 });
