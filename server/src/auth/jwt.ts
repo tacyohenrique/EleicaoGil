@@ -15,7 +15,8 @@ const urnaExp  = (process.env.URNA_TOKEN_EXPIRES_IN || "4h") as SignOptions["exp
 const alunoExp = "12h" as SignOptions["expiresIn"];
 
 export type AdminTokenPayload = { type: "admin"; adminId: number; username: string };
-export type UrnaTokenPayload  = { type: "urna";  turmaId: number };
+/** `pin` identifica o PIN usado para liberar. Trocar o PIN derruba as urnas abertas com o antigo. */
+export type UrnaTokenPayload  = { type: "urna";  turmaId: number; pin: string };
 export type AlunoTokenPayload = { type: "aluno"; turmaId: number };
 
 export function signAdminToken(payload: AdminTokenPayload) {

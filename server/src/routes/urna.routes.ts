@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
-import { verifyPin } from "../utils/pin.js";
+import { marcaDoPin, verifyPin } from "../utils/pin.js";
 import { conferirComLimite, responderEspera } from "../utils/rateLimit.js";
 import { signUrnaToken, verifyToken, type UrnaTokenPayload } from "../auth/jwt.js";
 import { nowIso } from "../utils/time.js";
@@ -65,7 +65,7 @@ urnaRouter.post("/iniciar", async (req, res) => {
     db.prepare("UPDATE turmas SET status = 'ABERTA' WHERE id = ?").run(turma.id);
   }
 
-  const token = signUrnaToken({ type: "urna", turmaId: turma.id });
+  const token = signUrnaToken({ type: "urna", turmaId: turma.id, pin: marcaDoPin(turma.pin_hash) });
   return res.json({
     token,
     turmaId: turma.id,
@@ -99,6 +99,7 @@ urnaRouter.post("/votar", (req, res) => {
   const turma = db.prepare("SELECT id, status, pin_hash, last_vote_at FROM turmas WHERE id = ?")
     .get(turmaId) as TurmaDaUrna | undefined;
   if (!turma) return res.status(404).json({ error: "NOT_FOUND" });
+  if (sessao.pin !== marcaDoPin(turma.pin_hash)) return res.status(401).json({ error: "PIN_TROCADO" });
   if (turma.status === "ENCERRADA") return res.status(409).json({ error: "TURMA_ENCERRADA" });
   if (turma.status !== "ABERTA") return res.status(409).json({ error: "TURMA_NAO_ABERTA" });
 
