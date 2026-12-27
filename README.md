@@ -1,6 +1,18 @@
 # EleicaoGil
 
+[![CI](https://github.com/tacyohenrique/EleicaoGil/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tacyohenrique/EleicaoGil/actions/workflows/ci.yml)
+
 Aplicação de votação escolar para eleger representantes e vices por turma. O painel administrativo cadastra as chapas, gera PINs de mesário e exporta a apuração em PDF. A urna registra votos presenciais. O painel do aluno mostra o resultado da própria turma depois do encerramento.
+
+| Urna | Voto registrado |
+| --- | --- |
+| ![Três chapas na tela, com a Chapa Sol selecionada e o botão Confirmar voto](docs/telas/urna.png) | ![Aviso de voto registrado e o tempo até a próxima pessoa](docs/telas/voto-registrado.png) |
+
+| Aluno | Administração |
+| --- | --- |
+| ![Resultado final da turma, com os votos de cada chapa](docs/telas/aluno.png) | ![Formulário para criar uma turma e suas chapas](docs/telas/administracao.png) |
+
+Os nomes nas telas são inventados.
 
 ## Desenvolvimento local
 
@@ -22,6 +34,7 @@ Copie `.env.example` para `.env` dentro de `server` e preencha apenas na sua má
 | `ADMIN_RESET_PIN` | PIN exclusivo para autorizar a operação de zerar votos. Sem configuração a operação fica indisponível. |
 | `VOTE_COOLDOWN_SECONDS` | Intervalo por turma em segundos inteiros. O padrão é 10. Zero desativa a espera. Valores negativos ou inválidos usam o padrão. |
 | `DATABASE_PATH` e `UPLOADS_PATH` | Caminhos locais do banco e dos uploads. |
+| `PROXIES_CONFIAVEIS` | Quantos proxies ficam na frente da API. Com ele, o limite de tentativas vale para cada aparelho. O Compose já usa 1, por causa do nginx. Sem proxy, deixe 0. |
 | `HOST` e `CORS_ORIGIN` | Endereço de escuta da API e origem permitida para chamadas diretas do navegador. |
 
 Para gerar um segredo com o Node, rode localmente:
@@ -64,12 +77,12 @@ Na raiz, configure um `.env` privado com `JWT_SECRET`, `ADMIN_RESET_PIN` e, ao s
 docker compose up --build
 ```
 
-Acesse `http://localhost:8080`. O Compose cria um volume local para o SQLite e os uploads. Faça backup desse volume antes de atualizar o ambiente ou zerar uma eleição.
+Acesse `http://localhost:8080`. Os outros aparelhos da rede usam a mesma porta, com o endereço deste computador. A API só atende direto no próprio computador, na 3001. O Compose cria um volume local para o SQLite e os uploads. Faça backup desse volume antes de atualizar o ambiente ou zerar uma eleição.
 
 ## Fluxo da votação
 
 1. O administrador cria a turma, cadastra as chapas e compartilha a senha de consulta com os alunos. O PIN de abertura é entregue somente ao mesário.
-2. O mesário abre a turma pela urna. Cada eleitor seleciona uma chapa e confirma. O servidor aplica um intervalo entre votos por turma.
+2. O mesário libera a turma na urna com o PIN. A partir daí, o aparelho mostra só as chapas e o botão de confirmar, em tela cheia. Cada eleitor escolhe uma chapa e confirma. O servidor aplica um intervalo entre votos por turma.
 3. O mesário encerra a votação com o PIN. A consulta dos alunos mostra a apuração da turma encerrada. O administrador também pode exportar PDFs.
    Se nenhuma chapa recebeu votos, os painéis e os PDFs mostram **Sem votos**, mesmo com uma única chapa. Só há empate quando duas ou mais chapas dividem a liderança com pelo menos um voto cada.
 4. Alterar informações da turma preserva o vínculo dos votos já registrados. Para evitar mudanças no resultado, o servidor bloqueia a alteração de chapas que já receberam votação.
@@ -77,15 +90,21 @@ Acesse `http://localhost:8080`. O Compose cria um volume local para o SQLite e o
 
 ## Retomar a votação
 
-Após recarregar a página ou usar **Reiniciar sessão**, selecione a turma aberta, entre no **Painel do mesário**, digite o PIN e escolha **Retomar votação**. Os votos e o intervalo desde o último voto são preservados. Uma turma encerrada só pode voltar a votar após **Reabrir votação** e **Iniciar votação**.
+Recarregar a página não tira a urna da votação. Para sair ou trocar de turma, use o botão **Mesário**, digite o PIN e escolha **Sair da votação**. Para voltar, abra o **Painel do mesário**, digite o PIN e escolha **Retomar votação**. Os votos e o intervalo desde o último voto são preservados. Uma turma encerrada só pode voltar a votar após **Reabrir votação** e **Iniciar votação**.
+
+O PIN aparece uma vez só, quando a turma é criada ou quando a administração usa **Trocar PIN**. Trocar o PIN no meio da votação faz a urna aberta pedir o novo.
+
+Se a conexão cair na hora de confirmar, a urna não tem como saber se o voto entrou. Antes de tentar de novo, o mesário confere o total com a administração.
+
+O navegador não consegue bloquear tudo: a pessoa ainda pode fechar a aba. Para prender o aparelho de verdade, use o modo quiosque ou a fixação de tela do sistema.
 
 ## Build e verificação
 
-Em `server` e `web`, rode `npm ci` seguido de `npm run build`. Em `web`, rode `npm run test:proxy` para conferir as regras do Vite. No servidor, `npm run test:smoke` testa o fluxo HTTP com dados fictícios e um SQLite em memória.
+Em `server` e `web`, rode `npm ci` seguido de `npm run build`. Em `web`, rode `npm run test:proxy` para conferir as regras do Vite. No servidor, `npm run test:smoke` testa o fluxo HTTP, os limites de tentativas e a troca de PIN com dados fictícios e um SQLite em memória.
 
 Guarde arquivos `.env`, bancos SQLite, volumes e uploads fora do Git. O sistema foi pensado para uma eleição escolar acompanhada por um mesário. Para usar fora da rede local, configure HTTPS, faça backups e revise a política de acesso a dados dos alunos.
 
-O [CI](https://github.com/Thz081/EleicaoGil/actions/workflows/ci.yml) repete essas verificações em paralelo nos PRs para `main`, nos pushes para `main` e por acionamento manual. Para reproduzir a etapa do Compose na raiz, sem iniciar serviços, rode:
+O [CI](https://github.com/tacyohenrique/EleicaoGil/actions/workflows/ci.yml) repete essas verificações em paralelo nos PRs para `main`, nos pushes para `main` e por acionamento manual. Para reproduzir a etapa do Compose na raiz, sem iniciar serviços, rode:
 
 ```bash
 JWT_SECRET="$(openssl rand -hex 32)" ADMIN_RESET_PIN="$(openssl rand -hex 8)" docker compose config --quiet
@@ -103,8 +122,14 @@ npx playwright install --only-shell chromium
 npm run test:e2e
 ```
 
-Em Linux sem as bibliotecas do navegador, use `npx playwright install --with-deps --only-shell chromium` na etapa de instalação. Depois de mudar a API, rode o build do servidor novamente antes de repetir o teste.
+Em Linux sem as bibliotecas do navegador, use `npx playwright install --with-deps --only-shell chromium` na etapa de instalação. Depois de mudar a API, rode o build do servidor novamente antes de repetir o teste. Para usar um Chromium já instalado, informe o caminho em `CHROMIUM_PATH`.
 
-O teste usa três sessões independentes do Chromium. O administrador cria uma turma com duas chapas. O mesário abre a urna, registra um voto e retoma a sessão após recarregar a página. O aluno só vê o resultado após o encerramento. Por fim, o administrador baixa o PDF geral e o da turma.
+O `eleicao.test.mjs` usa três sessões independentes do Chromium. O administrador cria uma turma com duas chapas. O mesário abre a urna, registra um voto, sai e retoma a votação. O aluno só vê o resultado após o encerramento. Por fim, o administrador baixa o PDF geral e o da turma.
+
+O `telas.test.mjs` confere a votação só com o teclado, a urna presa com dez chapas, a troca de PIN no meio da votação, o aviso de cada falha e a leitura por leitor de tela com o axe, em celular e computador.
 
 A API e o Vite escutam apenas no computador local, em portas temporárias. O teste cria um banco SQLite em memória, credenciais fictícias e uma pasta temporária de uploads. Ao terminar, fecha os serviços e descarta os dados.
+
+## Quem fez
+
+[Tacyo Henrique](https://github.com/tacyohenrique) e [Erick Gustavo](https://github.com/erickgustavo2025).
