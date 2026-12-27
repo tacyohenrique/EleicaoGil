@@ -1,8 +1,8 @@
-import { Router, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
 import { verifyPin } from "../utils/pin.js";
-import { checkRateLimit } from "../utils/rateLimit.js";
+import { conferirComLimite, responderEspera } from "../utils/rateLimit.js";
 import { signUrnaToken, verifyToken, type UrnaTokenPayload } from "../auth/jwt.js";
 import { nowIso } from "../utils/time.js";
 
@@ -19,63 +19,85 @@ function segundosRestantes(ultimoVoto: number | null, agora: number) {
   return Math.max(0, cooldownSeconds - Math.floor(decorrido / 1000));
 }
 
-function permitirTentativaPin(ip: string, turmaId: number, res: Response) {
-  const limit = checkRateLimit(`pin:${ip}:${turmaId}`, max, windowSeconds);
-  if (limit.ok) return true;
-  const retryAfterSeconds = Math.max(0, Math.ceil((limit.resetAt - Date.now()) / 1000));
-  res.set("Retry-After", String(retryAfterSeconds));
-  res.status(429).json({ error: "TOO_MANY_ATTEMPTS", retryAfterSeconds });
-  return false;
+type TurmaDaUrna = { id: number; status: string; pin_hash: string; last_vote_at: number | null };
+
+/** Confere o PIN enviado pelo mesário. Quando não vale, já responde e devolve null. */
+async function conferirMesario(req: Request, res: Response): Promise<TurmaDaUrna | null> {
+  const schema = z.object({ turmaId: z.number().int().positive(), pin: z.string().min(1) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "INVALID_BODY" });
+    return null;
+  }
+
+  const { turmaId, pin } = parsed.data;
+  const buscar = () => db.prepare("SELECT id, status, pin_hash, last_vote_at FROM turmas WHERE id = ?")
+    .get(turmaId) as TurmaDaUrna | undefined;
+  const turma = buscar();
+  if (!turma) {
+    res.status(404).json({ error: "NOT_FOUND" });
+    return null;
+  }
+
+  const { ok, esperarSegundos } = await conferirComLimite(`pin:${req.ip || ""}:${turmaId}`, max, windowSeconds, () =>
+    verifyPin(pin, turma.pin_hash)
+  );
+  if (esperarSegundos) {
+    responderEspera(res, esperarSegundos);
+    return null;
+  }
+  // A turma pode ter mudado enquanto o PIN era conferido
+  const atual = buscar();
+  if (!ok || atual?.pin_hash !== turma.pin_hash) {
+    res.status(401).json({ error: "INVALID_PIN" });
+    return null;
+  }
+  return atual;
 }
 
 urnaRouter.post("/iniciar", async (req, res) => {
-  const schema = z.object({ turmaId: z.number().int().positive(), pin: z.string().min(1) });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
-
-  const { turmaId, pin } = parsed.data;
-  if (!permitirTentativaPin(req.ip || "", turmaId, res)) return;
-
-  const turma = db.prepare("SELECT id, status, pin_hash FROM turmas WHERE id = ?").get(turmaId) as any;
-  if (!turma) return res.status(404).json({ error: "NOT_FOUND" });
+  const turma = await conferirMesario(req, res);
+  if (!turma) return;
   if (turma.status === "ENCERRADA") return res.status(409).json({ error: "TURMA_ENCERRADA" });
-
-  const ok = await verifyPin(pin, turma.pin_hash);
-  if (!ok) return res.status(401).json({ error: "INVALID_PIN" });
 
   // Se ainda não iniciada, marca como aberta
   if (turma.status === "NAO_INICIADA") {
-    db.prepare("UPDATE turmas SET status = 'ABERTA' WHERE id = ?").run(turmaId);
+    db.prepare("UPDATE turmas SET status = 'ABERTA' WHERE id = ?").run(turma.id);
   }
 
-  const token = signUrnaToken({ type: "urna", turmaId });
-  const { last_vote_at } = db.prepare("SELECT last_vote_at FROM turmas WHERE id = ?")
-    .get(turmaId) as { last_vote_at: number | null };
-  return res.json({ token, turmaId, cooldownSeconds, remainingSeconds: segundosRestantes(last_vote_at, Date.now()) });
+  const token = signUrnaToken({ type: "urna", turmaId: turma.id });
+  return res.json({
+    token,
+    turmaId: turma.id,
+    cooldownSeconds,
+    remainingSeconds: segundosRestantes(turma.last_vote_at, Date.now())
+  });
 });
 
-function getTurmaIdFromUrnaToken(req: any): number | null {
+function lerTokenDaUrna(req: Request): UrnaTokenPayload | null {
   const auth = req.header("authorization") || "";
   const token = auth.startsWith("Bearer ") ? auth.substring(7) : "";
   if (!token) return null;
   try {
     const payload = verifyToken<UrnaTokenPayload>(token);
     if (payload.type !== "urna") return null;
-    return payload.turmaId;
+    return payload;
   } catch {
     return null;
   }
 }
 
 urnaRouter.post("/votar", (req, res) => {
-  const turmaId = getTurmaIdFromUrnaToken(req);
-  if (!turmaId) return res.status(401).json({ error: "UNAUTHENTICATED" });
+  const sessao = lerTokenDaUrna(req);
+  if (!sessao) return res.status(401).json({ error: "UNAUTHENTICATED" });
+  const { turmaId } = sessao;
 
   const schema = z.object({ chapaId: z.number().int().positive() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
 
-  const turma = db.prepare("SELECT id, status, last_vote_at FROM turmas WHERE id = ?").get(turmaId) as any;
+  const turma = db.prepare("SELECT id, status, pin_hash, last_vote_at FROM turmas WHERE id = ?")
+    .get(turmaId) as TurmaDaUrna | undefined;
   if (!turma) return res.status(404).json({ error: "NOT_FOUND" });
   if (turma.status === "ENCERRADA") return res.status(409).json({ error: "TURMA_ENCERRADA" });
   if (turma.status !== "ABERTA") return res.status(409).json({ error: "TURMA_NAO_ABERTA" });
@@ -100,57 +122,27 @@ urnaRouter.post("/votar", (req, res) => {
 });
 
 urnaRouter.post("/encerrar", async (req, res) => {
-  const schema = z.object({ turmaId: z.number().int().positive(), pin: z.string().min(1) });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
-  const { turmaId, pin } = parsed.data;
-  if (!permitirTentativaPin(req.ip || "", turmaId, res)) return;
-
-  const turma = db.prepare("SELECT id, status, pin_hash FROM turmas WHERE id = ?").get(turmaId) as any;
-  if (!turma) return res.status(404).json({ error: "NOT_FOUND" });
-
-  const ok = await verifyPin(pin, turma.pin_hash);
-  if (!ok) return res.status(401).json({ error: "INVALID_PIN" });
-
-  db.prepare("UPDATE turmas SET status = 'ENCERRADA' WHERE id = ?").run(turmaId);
+  const turma = await conferirMesario(req, res);
+  if (!turma) return;
+  db.prepare("UPDATE turmas SET status = 'ENCERRADA' WHERE id = ?").run(turma.id);
   return res.json({ ok: true });
 });
 
 // Reabre uma turma encerrada (sem zerar votos). Protegido por PIN.
 // Útil quando o encerramento foi feito por engano.
 urnaRouter.post("/reabrir", async (req, res) => {
-  const schema = z.object({ turmaId: z.number().int().positive(), pin: z.string().min(1) });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
-  const { turmaId, pin } = parsed.data;
-  if (!permitirTentativaPin(req.ip || "", turmaId, res)) return;
-
-  const turma = db.prepare("SELECT id, status, pin_hash FROM turmas WHERE id = ?").get(turmaId) as any;
-  if (!turma) return res.status(404).json({ error: "NOT_FOUND" });
-
-  const ok = await verifyPin(pin, turma.pin_hash);
-  if (!ok) return res.status(401).json({ error: "INVALID_PIN" });
-
+  const turma = await conferirMesario(req, res);
+  if (!turma) return;
   // Reabre SEM liberar imediatamente.
   // Motivo: no front o mesário precisa clicar em "Iniciar votação" para gerar um novo URNA_TOKEN.
   // Se colocarmos como ABERTA aqui, o front entende que já está em andamento e desabilita o botão.
-  db.prepare("UPDATE turmas SET status = 'NAO_INICIADA', last_vote_at = NULL WHERE id = ?").run(turmaId);
+  db.prepare("UPDATE turmas SET status = 'NAO_INICIADA', last_vote_at = NULL WHERE id = ?").run(turma.id);
   return res.json({ ok: true });
 });
 
+// Confere o PIN para o mesário sair da tela de votação. Não muda os votos.
 urnaRouter.post("/reiniciar", async (req, res) => {
-  const schema = z.object({ turmaId: z.number().int().positive(), pin: z.string().min(1) });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
-  const { turmaId, pin } = parsed.data;
-  if (!permitirTentativaPin(req.ip || "", turmaId, res)) return;
-
-  const turma = db.prepare("SELECT id, pin_hash FROM turmas WHERE id = ?").get(turmaId) as any;
-  if (!turma) return res.status(404).json({ error: "NOT_FOUND" });
-
-  const ok = await verifyPin(pin, turma.pin_hash);
-  if (!ok) return res.status(401).json({ error: "INVALID_PIN" });
-
-  // não zera votos, apenas sinaliza para UI
+  const turma = await conferirMesario(req, res);
+  if (!turma) return;
   return res.json({ ok: true });
 });
