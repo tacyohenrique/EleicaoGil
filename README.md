@@ -108,3 +108,5 @@ Em Linux sem as bibliotecas do navegador, use `npx playwright install --with-dep
 O teste usa três sessões independentes do Chromium. O administrador cria uma turma com duas chapas. O mesário abre a urna, registra um voto e retoma a sessão após recarregar a página. O aluno só vê o resultado após o encerramento. Por fim, o administrador baixa o PDF geral e o da turma.
 
 A API e o Vite escutam apenas no computador local, em portas temporárias. O teste cria um banco SQLite em memória, credenciais fictícias e uma pasta temporária de uploads. Ao terminar, fecha os serviços e descarta os dados.
+
+[Trello público](https://trello.com/b/FvwmJyCc)
