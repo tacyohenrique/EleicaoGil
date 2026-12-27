@@ -1,5 +1,5 @@
 import { apurar, textoResultado } from "../utils/apuracao.js";
-import { Router } from "express";
+import { Router, type NextFunction, type Response } from "express";
 import { z } from "zod";
 import multer from "multer";
 import fs from "fs";
@@ -272,7 +272,15 @@ adminRouter.post("/zerar", async (req: AuthedRequest, res) => {
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024 } });
 
-adminRouter.post("/branding/logo", upload.single("file"), (req: AuthedRequest, res) => {
+function receberLogo(req: AuthedRequest, res: Response, next: NextFunction) {
+  upload.single("file")(req, res, (error: unknown) => {
+    if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE")
+      return res.status(413).json({ error: "FILE_TOO_LARGE" });
+    return error ? next(error) : next();
+  });
+}
+
+adminRouter.post("/branding/logo", receberLogo, (req: AuthedRequest, res) => {
   const f = req.file;
   if (!f) return res.status(400).json({ error: "NO_FILE" });
   if (!["image/png", "image/jpeg", "image/webp"].includes(f.mimetype))
