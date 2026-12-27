@@ -6,6 +6,7 @@ import fs from "fs";
 import path from "path";
 import { db } from "../db.js";
 import { requireAdmin, type AuthedRequest } from "../auth/middleware.js";
+import { contarVotos, nomeDoStatus } from "../utils/textos.js";
 import { nowIso } from "../utils/time.js";
 import { generatePin6, hashPin } from "../utils/pin.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
@@ -209,8 +210,8 @@ adminRouter.get("/apuracao/pdf", (req: AuthedRequest, res) => {
   doc.pipe(res);
   pdfHeader(doc, "Apuração Geral");
   for (const t of data) {
-    section(doc, `${t.nome} — ${t.periodo} (${t.status})`);
-    for (const c of t.chapas) doc.fontSize(11).text(`${c.nome_chapa}: ${c.votos} voto(s)`);
+    section(doc, `${t.nome} — ${t.periodo} (${nomeDoStatus(t.status)})`);
+    for (const c of t.chapas) doc.fontSize(11).text(`${c.nome_chapa}: ${contarVotos(c.votos)}`);
     doc.fontSize(11).text(textoResultado(t));
     line(doc);
   }
@@ -228,11 +229,11 @@ adminRouter.get("/turmas/:id/resultado.pdf", (req: AuthedRequest, res) => {
   doc.pipe(res);
   pdfHeader(doc, `Resultado — ${data.nome}`);
   doc.fontSize(11).text(`Período: ${data.periodo}`);
-  doc.text(`Status: ${data.status}`);
+  doc.text(`Status: ${nomeDoStatus(data.status)}`);
   line(doc);
   section(doc, "Votos por Chapa");
   for (const c of data.chapas)
-    doc.fontSize(11).text(`${c.nome_chapa} (${c.representante} / ${c.vice}): ${c.votos}`);
+    doc.fontSize(11).text(`${c.nome_chapa} (${c.representante} / ${c.vice}): ${contarVotos(c.votos)}`);
   line(doc);
   doc.fontSize(12).text(textoResultado(data));
   doc.end();
