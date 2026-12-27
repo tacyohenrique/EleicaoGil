@@ -6,7 +6,16 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 
-export async function iniciarEleicao(t) {
+/** Preenche o login da administração e espera a tela de turmas. */
+export async function entrarComoAdmin(page, senha) {
+  await page.goto("/admin/login");
+  await page.getByLabel("Usuário").fill("mesateste");
+  await page.getByLabel("Senha").fill(senha);
+  await page.getByLabel("Senha").press("Enter");
+  await page.getByRole("heading", { name: "Turmas", exact: true }).waitFor();
+}
+
+export async function iniciarEleicao(t, { espera = 3 } = {}) {
   const uploads = await mkdtemp(join(tmpdir(), "eleicao-e2e-"));
   const senha = randomBytes(16).toString("hex");
   let api, vite, navegador, banco;
@@ -24,7 +33,7 @@ export async function iniciarEleicao(t) {
     DATABASE_PATH: ":memory:",
     UPLOADS_PATH: uploads,
     JWT_SECRET: randomBytes(32).toString("hex"),
-    VOTE_COOLDOWN_SECONDS: "3",
+    VOTE_COOLDOWN_SECONDS: String(espera),
     VITE_API_URL: "/api"
   });
   const { createApp } = await import("../../server/dist/app.js");
@@ -49,9 +58,9 @@ export async function iniciarEleicao(t) {
   });
   await vite.listen();
   const baseURL = `http://127.0.0.1:${vite.httpServer.address().port}`;
-  navegador = await chromium.launch();
-  async function pagina() {
-    const page = await navegador.newPage({ baseURL });
+  navegador = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  async function pagina(opcoes) {
+    const page = await navegador.newPage({ baseURL, reducedMotion: "reduce", ...opcoes });
     page.setDefaultTimeout(12000);
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -59,5 +68,5 @@ export async function iniciarEleicao(t) {
     });
     return page;
   }
-  return { pagina, senha };
+  return { pagina, senha, target };
 }

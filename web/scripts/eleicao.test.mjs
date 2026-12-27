@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { iniciarEleicao } from "./ambiente.mjs";
+import { entrarComoAdmin, iniciarEleicao } from "./ambiente.mjs";
 
 const botao = (page, name) => page.getByRole("button", { name });
 
 async function cadastrar(admin, senha) {
-  await admin.goto("/admin/login");
-  await admin.locator("input").first().fill("mesateste");
-  await admin.locator('input[type="password"]').fill(senha);
-  await botao(admin, "Entrar").click();
+  await entrarComoAdmin(admin, senha);
   await admin.getByPlaceholder("Ex.: 2º DS A").fill("Turma Azul");
   await admin.getByPlaceholder("Ex.: 2026").fill("2026");
   await admin.getByPlaceholder("Ex.: turmaA2026").fill("consulta-teste");
@@ -21,14 +18,14 @@ async function cadastrar(admin, senha) {
     await nomes.nth(2 * i + 1).fill(`Vice ${i}`);
   }
   await botao(admin, "Criar turma e gerar PIN").click();
-  const aviso = await admin.getByText(/Turma criada! PIN/).innerText();
-  const pin = aviso.match(/\d{6}$/)?.[0];
-  assert.ok(pin, "O mesário deve receber o PIN da turma");
+  const pin = await admin.getByRole("textbox", { name: "PIN da urna" }).inputValue();
+  assert.match(pin, /^\d{6}$/, "O mesário deve receber o PIN da turma");
+  await botao(admin, "Fechar").click();
   return pin;
 }
 
 async function painel(urna, pin, acao) {
-  await botao(urna, "Painel do mesário").click();
+  await botao(urna, /^(Painel do mesário|Mesário)$/).click();
   const campo = urna.getByPlaceholder("000000");
   assert.equal(await campo.inputValue(), "");
   await campo.fill(pin);
@@ -49,17 +46,16 @@ test("cadastro, votação e consulta do resultado", async t => {
   await urna.goto("/urna");
   await selecionarTurma(urna);
   await painel(urna, pin, "Iniciar votação");
-  await botao(urna, /Chapa Sol/).click();
+  await urna.getByRole("radio", { name: "Chapa Sol" }).check();
   await botao(urna, "Confirmar voto").click();
-  await urna.getByText("Voto registrado!").waitFor();
-  assert.ok(await botao(urna, /Chapa Lua/).isDisabled());
+  await urna.getByRole("heading", { name: "Voto registrado!" }).waitFor();
+  assert.equal(await urna.getByRole("radio").count(), 0);
 
   await urna.reload();
-  await selecionarTurma(urna);
+  await urna.getByRole("heading", { name: "Escolha uma chapa" }).waitFor();
+  await painel(urna, pin, "Sair da votação");
   await painel(urna, pin, "Retomar votação");
-  await painel(urna, pin, "Reiniciar sessão");
-  await painel(urna, pin, "Retomar votação");
-  await urna.getByText("Urna liberada para votação.").waitFor();
+  await urna.getByRole("heading", { name: "Escolha uma chapa" }).waitFor();
 
   const aluno = await pagina();
   await aluno.goto("/aluno/login");
@@ -80,7 +76,7 @@ test("cadastro, votação e consulta do resultado", async t => {
   }
 
   await admin.goto("/admin/apuracao");
-  for (const nome of ["Baixar PDF Geral", "PDF da Turma"]) {
+  for (const nome of ["Baixar PDF Geral", /^PDF da Turma/]) {
     const download = admin.waitForEvent("download");
     await botao(admin, nome).click();
     const arquivo = await download;
