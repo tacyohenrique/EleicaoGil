@@ -1,15 +1,22 @@
-import { useState } from "react";
-import { api } from "../../api/client";
-import { useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { api, mensagemDeErro } from "../../api/client";
+import { Campo } from "../../components/Campo";
+import { adminEntrou, guardarAdmin } from "./sessao";
 
 export default function AdminLogin() {
   const nav = useNavigate();
+  const aviso: string | undefined = useLocation().state?.aviso;
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function login() {
+  if (adminEntrou()) return <Navigate to="/admin/turmas" replace />;
+
+  async function login(e: FormEvent) {
+    e.preventDefault();
+    if (loading) return;
     setErr(null);
     setLoading(true);
     try {
@@ -17,55 +24,36 @@ export default function AdminLogin() {
         method: "POST",
         body: JSON.stringify({ username, password })
       });
-      localStorage.setItem("admin_token", resp.token);
-      nav("/admin/turmas");
-    } catch (e: any) {
-      setErr("Login inválido.");
-    } finally {
+      guardarAdmin(resp.token);
+      nav("/admin/turmas", { replace: true });
+    } catch (e) {
+      setErr(mensagemDeErro(e, { INVALID_CREDENTIALS: "Usuário ou senha incorretos." }));
       setLoading(false);
     }
   }
 
   return (
-    <div className="container">
-      <div className="card" style={{ maxWidth: 520, margin: "0 auto" }}>
-        <h2 style={{ marginTop: 0 }}>Login Administrativo</h2>
-        <div style={{ color: "var(--muted)", fontSize: 13 }}>
-          Use a conta administrativa configurada para esta instalação.
+    <main className="container">
+      <form className="card card-estreito pilha" onSubmit={login}>
+        <div>
+          <h1 className="page-title">Login administrativo</h1>
+          <p className="page-subtitle">Use a conta administrativa configurada para esta instalação.</p>
         </div>
 
-        <div style={{ marginTop: 14 }}>
-          <label>Usuário</label>
-          <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} />
-        </div>
+        {aviso && !err && <div className="aviso" role="status">{aviso}</div>}
 
-        <div style={{ marginTop: 10 }}>
-          <label>Senha</label>
-          <input
-            className="input"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </div>
+        <Campo rotulo="Usuário" autoComplete="username" required
+          value={username} onChange={(e) => setUsername(e.target.value)} />
+        <Campo rotulo="Senha" type="password" autoComplete="current-password" required
+          value={password} onChange={(e) => setPassword(e.target.value)} />
 
-        {err ? <div className="error" style={{ marginTop: 10 }}>{err}</div> : null}
+        {err && <div className="error" role="alert">{err}</div>}
 
-        <button className="btn btn-primary" style={{ width: "100%", marginTop: 12 }} onClick={login} disabled={loading}>
-          Entrar
+        <button type="submit" className="btn btn-primary" aria-disabled={loading}>
+          {loading ? "Entrando…" : "Entrar"}
         </button>
-
-        <button
-          className="btn btn-outline"
-          style={{ width: "100%", marginTop: 10 }}
-          onClick={() => {
-            localStorage.removeItem("admin_token");
-            nav("/urna");
-          }}
-        >
-          Voltar para Urna
-        </button>
-      </div>
-    </div>
+        <Link className="btn btn-outline" to="/urna">Voltar para a urna</Link>
+      </form>
+    </main>
   );
 }
