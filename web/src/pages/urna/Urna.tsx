@@ -34,6 +34,7 @@ export default function Urna() {
 
   const [selectedId, setSelectedId] = useState<number | "">("");
   const [urnaToken, setUrnaToken] = useState<string | null>(null);
+  const votoPendente = useRef<{ chapaId: number; codigo: string } | null>(null);
   const [chapaSelecionada, setChapaSelecionada] = useState<number | null>(null);
 
   // overlay de privacidade pós-voto
@@ -112,16 +113,19 @@ export default function Urna() {
     setEnviando(true);
 
     try {
-      const voto = await api<{ ok: true; cooldownSeconds: number }>("/urna/votar", {
+      votoPendente.current ??= { chapaId: chapaSelecionada, codigo: crypto.randomUUID() };
+      const voto = await api<{ ok: true; cooldownSeconds: number; remainingSeconds: number }>("/urna/votar", {
         method: "POST",
         headers: { Authorization: `Bearer ${urnaToken}` },
-        body: JSON.stringify({ chapaId: chapaSelecionada })
+        body: JSON.stringify(votoPendente.current)
       });
 
+      votoPendente.current = null;
       playVoteSound();
       setChapaSelecionada(null);
-      setVotoConfirmado(voto.cooldownSeconds > 0);
-      aguardar(voto.cooldownSeconds);
+      setVotoConfirmado(true);
+      aguardar(voto.cooldownSeconds, voto.remainingSeconds);
+      if (!voto.remainingSeconds) setMsg("Voto registrado!");
       await carregar();
     } catch (e: any) {
       setErro(parseApiError(e?.message));
@@ -133,6 +137,7 @@ export default function Urna() {
           setErro("Sessão expirada. Peça ao mesário para retomar a votação.");
         }
         if (parsed?.error === "COOLDOWN") {
+          votoPendente.current = null;
           setChapaSelecionada(null);
           setErro(null);
           setVotoConfirmado(false);
@@ -339,7 +344,7 @@ export default function Urna() {
                     <button
                       className={`card card-select urna-chapa ${isSel ? "selected" : ""}`}
                       style={{ width: "100%" }}
-                      onClick={() => setChapaSelecionada(c.id)}
+                      onClick={() => { if (!votoPendente.current) setChapaSelecionada(c.id); }}
                       disabled={enviando || !urnaToken || cooldown > 0 || selected.status === "ENCERRADA"}
                     >
                       <div className="urna-chapa-title">{c.nome_chapa}</div>
@@ -404,7 +409,7 @@ function parseApiError(raw: string) {
     if (j?.error === "COOLDOWN") return `Aguarde ${j.remainingSeconds ?? ""}s para o próximo voto.`;
     return j?.error || raw;
   } catch {
-    return raw;
+    return "Não foi possível confirmar. Confira a conexão e toque em Confirmar voto novamente.";
   }
 }
 

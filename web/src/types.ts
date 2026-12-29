@@ -15,6 +15,8 @@ export type Turma = {
   status: "NAO_INICIADA" | "ABERTA" | "ENCERRADA";
   pin_hint?: string | null;
   chapas: Chapa[];
+  totalVotos?: number;
+  reaberturas?: number;
   vencedor?: string | null;
   empate?: boolean;
   semVotos?: boolean;

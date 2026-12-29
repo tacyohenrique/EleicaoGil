@@ -1,3 +1,4 @@
+import { asyncRoute } from "../utils/asyncRoute.js";
 import { apurar } from "../utils/apuracao.js";
 import { Router } from "express";
 import { z } from "zod";
@@ -12,7 +13,7 @@ const max = Number(process.env.PIN_RATE_LIMIT_MAX || 5);
 const windowSeconds = Number(process.env.PIN_RATE_LIMIT_WINDOW_SECONDS || 60);
 
 // POST /aluno/entrar — valida senha do aluno e devolve token de leitura
-alunoRouter.post("/entrar", async (req, res) => {
+alunoRouter.post("/entrar", asyncRoute(async (req, res) => {
   const schema = z.object({
     turmaId: z.number().int().positive(),
     senha: z.string().min(1)
@@ -44,7 +45,7 @@ alunoRouter.post("/entrar", async (req, res) => {
 
   const token = signAlunoToken({ type: "aluno", turmaId });
   return res.json({ token, turmaId });
-});
+}));
 
 function getAlunoTurmaId(req: any): number | null {
   const auth = req.header("authorization") || "";

@@ -33,6 +33,8 @@ node -p "require('node:crypto').randomBytes(32).toString('hex')"
 npm run dev
 ```
 
+Em um banco de teste vazio, execute `npm run seed` em `server/` antes de iniciar a API. Anote os PINs e as senhas de consulta exibidos uma única vez. No login de administrador, use as credenciais iniciais configuradas no ambiente. Na urna, escolha a Turma 01 e use o PIN no painel do mesário. No painel do aluno, selecione a Turma 12 e use sua senha para consultar a votação já encerrada.
+
 O servidor cria o banco configurado se ele ainda não existir. Em um banco já inicializado, mudar as variáveis do administrador inicial não troca a senha existente. Use um banco separado para demonstrações e testes. O seed opcional, `npm run seed`, cria turmas fictícias em um banco vazio de turmas e exibe os PINs uma vez no terminal.
 
 **Frontend**

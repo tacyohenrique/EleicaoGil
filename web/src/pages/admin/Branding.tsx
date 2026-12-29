@@ -1,21 +1,35 @@
 import { useEffect, useState } from "react";
 
 export default function AdminBranding() {
-  const [logoUrl, setLogoUrl] = useState<string>("/uploads/logo.png");
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    // cache-bust to show the latest logo
-    setLogoUrl(`/uploads/logo.png?t=${Date.now()}`);
+    fetch("/api/public/branding").then(r => r.json()).then(b => setLogoUrl(b.logoUrl)).catch(() => setErro("Falha ao consultar a logo."));
   }, []);
+
+  async function remover() {
+    setBusy(true);
+    setErro(null);
+    try {
+      const resp = await fetch("/api/admin/branding/logo", { method: "DELETE",
+        headers: { Authorization: `Bearer ${localStorage.getItem("admin_token")}` } });
+      if (!resp.ok) throw new Error();
+      setLogoUrl(null);
+      window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: null }));
+      setMsg("Logo removida.");
+    } catch { setErro("Falha ao remover a logo."); }
+    finally { setBusy(false); }
+  }
 
   async function enviar(file: File) {
     setErro(null);
     setMsg(null);
     setBusy(true);
     try {
+      if (file.size > 3 * 1024 * 1024) throw new Error("A logo deve ter no máximo 3 MB.");
       const fd = new FormData();
       fd.append("file", file);
 
@@ -32,7 +46,9 @@ export default function AdminBranding() {
       }
 
       setMsg("Logo atualizada com sucesso.");
-      setLogoUrl(`/uploads/logo.png?t=${Date.now()}`);
+      const { logoUrl } = await resp.json();
+      setLogoUrl(logoUrl);
+      window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: logoUrl }));
     } catch (e: any) {
       setErro(parseApiError(e?.message || "Falha ao enviar logo."));
     } finally {
@@ -45,7 +61,7 @@ export default function AdminBranding() {
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Logo (Admin)</h2>
         <div style={{ color: "var(--muted)", fontSize: 13 }}>
-          Envie uma imagem (PNG/JPG/WEBP). A aplicação usa sempre o arquivo em <b>/uploads/logo.png</b>.
+          Envie uma imagem PNG, JPG ou WEBP de até 3 MB.
         </div>
 
         {erro ? (
@@ -70,10 +86,11 @@ export default function AdminBranding() {
               background: "#fff"
             }}
           >
-            <img src={logoUrl} alt="Logo" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+            {logoUrl && <img src={logoUrl} alt="Logo" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
           </div>
 
           <div style={{ flex: 1, minWidth: 260 }}>
+            {logoUrl && <button disabled={busy} onClick={remover}>Remover logo</button>}
             <label>Selecionar arquivo</label>
             <input
               className="input"

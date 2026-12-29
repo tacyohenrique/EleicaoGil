@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Router } from "express";
 import { db } from "../db.js";
 
@@ -8,7 +10,7 @@ publicRouter.get("/branding", (_req, res) => {
   // Logo é servido a partir de /uploads/logo.png quando existir (admin faz upload).
   // Paleta inspirada nas cores institucionais mais comuns das escolas públicas estaduais (azul predominante).
   res.json({
-    logoUrl: "/uploads/logo.png",
+    logoUrl: fs.existsSync(path.resolve(process.env.UPLOADS_PATH || "./uploads", "logo.png")) ? "/uploads/logo.png" : null,
     colors: {
       primary: "#0033A0", // azul
       primaryDark: "#002B85",

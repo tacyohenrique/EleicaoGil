@@ -33,6 +33,8 @@ node -p "require('node:crypto').randomBytes(32).toString('hex')"
 npm run dev
 ```
 
+Run `npm run seed` in `server/` on an empty test database before starting the API. Save the PINs and student passwords printed once. Use the configured initial credentials for admin login. In the ballot, choose Turma 01 and enter the PIN in the polling officer panel. In the student panel, choose Turma 12 and enter its password to see the completed election.
+
 The server creates the database if missing. Changing initial administrator variables does not reset an existing password. Use a separate database for tests. Optional `npm run seed` creates fictional classes when none exist and prints PINs once.
 
 **Frontend**

@@ -46,18 +46,25 @@ jobs:
       - run: npm run ${{ matrix.teste }}
 
   compose:
-    name: Configuração Docker Compose
+    name: Docker Compose e persistência
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validar sem iniciar serviços
+      - name: Testar a persistência em uma eleição descartável
         run: |
           export JWT_SECRET="$(openssl rand -hex 32)"
           export ADMIN_RESET_PIN="$(openssl rand -hex 8)"
+          export INITIAL_ADMIN_USERNAME=teste
+          export INITIAL_ADMIN_PASSWORD="$(openssl rand -hex 16)"
           docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 90
+          node server/scripts/reinicio.test.mjs
+      - name: Encerrar ambiente de teste
+        if: always()
+        run: JWT_SECRET=ci ADMIN_RESET_PIN=ci docker compose down --volumes
 
   jornada:
     name: Votação no Chromium
