@@ -113,7 +113,7 @@ export default function Urna() {
     setEnviando(true);
 
     try {
-      votoPendente.current ??= { chapaId: chapaSelecionada, codigo: crypto.randomUUID() };
+      votoPendente.current ??= { chapaId: chapaSelecionada, codigo: codigoDoVoto() };
       const voto = await api<{ ok: true; cooldownSeconds: number; remainingSeconds: number }>("/urna/votar", {
         method: "POST",
         headers: { Authorization: `Bearer ${urnaToken}` },
@@ -132,9 +132,14 @@ export default function Urna() {
       try {
         const parsed = JSON.parse(e?.message);
         if (parsed?.error === "UNAUTHENTICATED") {
+          votoPendente.current = null;
           setUrnaToken(null);
           setChapaSelecionada(null);
           setErro("Sessão expirada. Peça ao mesário para retomar a votação.");
+        }
+        if (["INVALID_CHAPA", "TURMA_ENCERRADA", "TURMA_NAO_ABERTA", "CODIGO_EM_USO"].includes(parsed?.error)) {
+          votoPendente.current = null;
+          setChapaSelecionada(null);
         }
         if (parsed?.error === "COOLDOWN") {
           votoPendente.current = null;
@@ -236,7 +241,7 @@ export default function Urna() {
             <label>Turma</label>
             <select
               className="input"
-              disabled={enviando}
+              disabled={enviando || !!votoPendente.current}
               value={selectedId}
               onChange={(e) => {
                 const v = e.target.value;
@@ -397,6 +402,16 @@ export default function Urna() {
       </div>
     </div>
   );
+}
+
+function codigoDoVoto() {
+  // A urna também roda em HTTP na rede local, onde randomUUID pode não estar disponível.
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 function parseApiError(raw: string) {

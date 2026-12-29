@@ -115,8 +115,9 @@ adminRouter.put("/turmas/:id", asyncRoute(async (req: AuthedRequest, res) => {
   const senhaHash = senha_aluno ? await hashPassword(senha_aluno) : null;
 
   const tx = db.transaction(() => {
-    const turma = db.prepare("SELECT id FROM turmas WHERE id=?").get(turmaId);
+    const turma = db.prepare("SELECT id, status FROM turmas WHERE id=?").get(turmaId) as { id: number; status: string } | undefined;
     if (!turma) return "NOT_FOUND";
+    if (turma.status !== status && !(turma.status === "ABERTA" && status === "ENCERRADA")) return "ESTADO_INVALIDO";
 
     const temVotos = Boolean(db.prepare("SELECT 1 FROM votos WHERE turma_id=? LIMIT 1").get(turmaId));
     if (temVotos) {
@@ -153,6 +154,7 @@ adminRouter.put("/turmas/:id", asyncRoute(async (req: AuthedRequest, res) => {
 
   const result = tx.immediate();
   if (result === "NOT_FOUND") return res.status(404).json({ error: result });
+  if (result === "ESTADO_INVALIDO") return res.status(409).json({ error: result });
   if (result === "CHAPAS_COM_VOTOS") return res.status(409).json({ error: result });
   audit(req, "ATUALIZAR_TURMA", `turmaId=${turmaId}`);
   res.json({ ok: true });

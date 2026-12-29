@@ -57,11 +57,10 @@ urnaRouter.post("/iniciar", asyncRoute(async (req, res) => {
   if (!atual || atual.pin_hash !== turma.pin_hash) return res.status(401).json({ error: "INVALID_PIN" });
   if (atual.status === "ENCERRADA") return res.status(409).json({ error: "TURMA_ENCERRADA" });
   db.transaction(() => {
-  if (atual.status === "NAO_INICIADA") {
-    db.prepare("UPDATE turmas SET status = 'ABERTA' WHERE id = ?").run(turmaId);
-  }
-
-  registrarAcao(turmaId, atual.status === "NAO_INICIADA" ? "URNA_ABRIR" : "URNA_RETOMAR");
+    if (atual.status === "NAO_INICIADA") {
+      db.prepare("UPDATE turmas SET status = 'ABERTA' WHERE id = ?").run(turmaId);
+    }
+    registrarAcao(turmaId, atual.status === "NAO_INICIADA" ? "URNA_ABRIR" : "URNA_RETOMAR");
   }).immediate();
 
   const token = signUrnaToken({ type: "urna", turmaId });

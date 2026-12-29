@@ -65,7 +65,10 @@ test("cadastro, votação e consulta do resultado", async t => {
   await urna.getByText("Voto registrado!").waitFor();
   assert.ok(await botao(urna, /Chapa Lua/).isDisabled());
 
-  await admin.reload();
+  await admin.goto("/admin/apuracao");
+  await admin.getByText("Parcial: 1 voto(s)").waitFor();
+  assert.doesNotMatch(await admin.locator("body").innerText(), /Vencedora|Chapa Sol|Chapa Lua/);
+  await admin.goto("/admin/turmas");
   await botao(admin, "Editar").click();
   assert.ok(await admin.getByPlaceholder("Ex.: Chapa União").first().isDisabled());
   assert.ok(await botao(admin, "Excluir").isDisabled());
