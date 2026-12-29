@@ -43,7 +43,7 @@ test("telas da eleição", async t => {
   }
 
   const votosDe = async turma =>
-    (await api("/admin/apuracao", null, "GET")).find(({ id }) => id === turma.id).chapas.reduce((n, c) => n + c.votos, 0);
+    (await api("/admin/apuracao", null, "GET")).find(({ id }) => id === turma.id).totalVotos;
 
   async function abrirPainel(page, turma) {
     await page.goto("/urna");
@@ -109,7 +109,7 @@ test("telas da eleição", async t => {
     for (const [espera, minimo] of [[0, 2], [3, 3], [10, 10]]) {
       await page.route("**/api/urna/votar", async route => {
         const response = await route.fetch();
-        await route.fulfill({ response, json: { ...await response.json(), cooldownSeconds: espera } });
+        await route.fulfill({ response, json: { ...await response.json(), cooldownSeconds: espera, remainingSeconds: espera } });
       }, { times: 1 });
       await page.getByRole("radio", { name: "Chapa 1" }).check();
       await botao(page, "Confirmar voto").click();
@@ -230,7 +230,7 @@ test("telas da eleição", async t => {
     await page.getByRole("radio", { name: "Chapa 1" }).check();
     await simular("/urna/votar");
     await botao(page, "Confirmar voto").click();
-    assert.match(await alerta(page), /Chame o mesário antes de tentar de novo/);
+    assert.match(await alerta(page), /Confira a conexão/);
     await botao(page, "Mesário").click();
     await page.getByLabel("PIN da turma").fill(turma.pin);
     await botao(page, "Sair da votação").click();

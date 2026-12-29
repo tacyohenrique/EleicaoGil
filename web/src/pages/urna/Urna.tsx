@@ -37,6 +37,7 @@ export default function Urna({ sessao, onSessao }: Props) {
   const [msg, setMsg] = useState<string | null>(null);
   const [painelAberto, setPainelAberto] = useState(false);
 
+  const votoPendente = useRef<{ chapaId: number; codigo: string } | null>(null);
   const [escolhida, setEscolhida] = useState<number | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [votoConfirmado, setVotoConfirmado] = useState(false);
@@ -92,6 +93,7 @@ export default function Urna({ sessao, onSessao }: Props) {
   }, [fim]);
 
   function limparVotacao() {
+    votoPendente.current = null;
     setEscolhida(null);
     setVotoConfirmado(false);
     aguardar(0);
@@ -150,15 +152,17 @@ export default function Urna({ sessao, onSessao }: Props) {
     setErro(null);
     setEnviando(true);
     try {
-      const voto = await api<{ cooldownSeconds: number }>("/urna/votar", {
+      votoPendente.current ??= { chapaId: escolhida, codigo: codigoDoVoto() };
+      const voto = await api<{ cooldownSeconds: number; remainingSeconds: number }>("/urna/votar", {
         method: "POST",
         headers: { Authorization: `Bearer ${sessao.token}` },
-        body: JSON.stringify({ chapaId: escolhida })
+        body: JSON.stringify(votoPendente.current)
       });
+      votoPendente.current = null;
       tocarSom();
       setEscolhida(null);
       setVotoConfirmado(true);
-      aguardar(Math.max(voto.cooldownSeconds, AVISO_MINIMO_SEGUNDOS));
+      aguardar(Math.max(voto.cooldownSeconds, AVISO_MINIMO_SEGUNDOS), Math.max(voto.remainingSeconds ?? voto.cooldownSeconds, AVISO_MINIMO_SEGUNDOS));
     } catch (e) {
       tratarFalhaDoVoto(e);
     } finally {
@@ -168,6 +172,7 @@ export default function Urna({ sessao, onSessao }: Props) {
 
   function tratarFalhaDoVoto(e: unknown) {
     const { codigo = "", dados = {} } = e instanceof ApiError ? e : {};
+    if (e instanceof ApiError && e.status >= 400 && e.status < 500) votoPendente.current = null;
     switch (codigo) {
       case "COOLDOWN":
         setEscolhida(null);
@@ -187,8 +192,7 @@ export default function Urna({ sessao, onSessao }: Props) {
         void atualizarTurmas();
         return setErro("As chapas mudaram. Escolha de novo.");
       default:
-        // Sem resposta, o voto pode ter entrado. Tentar de novo às cegas contaria duas vezes.
-        return setErro("Não deu para saber se o voto entrou. Chame o mesário antes de tentar de novo.");
+        return setErro("Confira a conexão e toque em Confirmar voto novamente. O mesmo voto só será contado uma vez.");
     }
   }
 
@@ -216,7 +220,7 @@ export default function Urna({ sessao, onSessao }: Props) {
           turma={turma}
           liberada={Boolean(sessao.token)}
           escolhida={escolhida}
-          onEscolher={setEscolhida}
+          onEscolher={id => { if (!votoPendente.current) setEscolhida(id); }}
           onConfirmar={confirmarVoto}
           enviando={enviando}
           votoConfirmado={votoConfirmado}
@@ -293,4 +297,14 @@ export default function Urna({ sessao, onSessao }: Props) {
       {painel}
     </main>
   );
+}
+
+function codigoDoVoto() {
+  // A urna também roda em HTTP na rede local, onde randomUUID pode não estar disponível.
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }

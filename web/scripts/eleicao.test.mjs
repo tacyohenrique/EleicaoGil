@@ -11,7 +11,7 @@ async function cadastrar(admin, senha) {
   await admin.getByPlaceholder("Ex.: 2026").fill("2026");
   await admin.getByPlaceholder("Ex.: turmaA2026").fill("consulta-teste");
   await botao(admin, "Adicionar chapa").click();
-  for (const [i, nome] of ["Chapa Sol", "Chapa Lua"].entries()) {
+  for (const [i, nome] of ["Chapa Sol revisada", "Chapa Lua"].entries()) {
     await admin.getByPlaceholder("Ex.: Chapa União").nth(i).fill(nome);
     const nomes = admin.getByPlaceholder("Nome completo");
     await nomes.nth(2 * i).fill(`Representante ${i}`);
@@ -42,15 +42,36 @@ test("cadastro, votação e consulta do resultado", async t => {
   const { pagina, senha } = await iniciarEleicao(t);
   const admin = await pagina();
   const pin = await cadastrar(admin, senha);
+  await botao(admin, "Editar").click();
+  await admin.getByPlaceholder("Ex.: Chapa União").first().fill("Chapa Sol revisada");
+  await botao(admin, "Salvar alterações").click();
+  await admin.getByText("Turma atualizada.").waitFor();
   const urna = await pagina();
   await urna.goto("/urna");
   await selecionarTurma(urna);
   await painel(urna, pin, "Iniciar votação");
-  await urna.getByRole("radio", { name: "Chapa Sol" }).check();
+  await urna.getByRole("radio", { name: "Chapa Sol revisada" }).check();
+  await urna.route("**/urna/votar", async route => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort("failed");
+  }, { times: 1 });
   await botao(urna, "Confirmar voto").click();
+  await urna.getByText(/Confira a conexão/).waitFor();
+  await botao(urna, "Confirmar voto").click();
+
   await urna.getByRole("heading", { name: "Voto registrado!" }).waitFor();
   assert.equal(await urna.getByRole("radio").count(), 0);
 
+  await admin.goto("/admin/apuracao");
+  await admin.getByText("Parcial: 1 voto").waitFor();
+  assert.doesNotMatch(await admin.locator("body").innerText(), /Vencedora|Chapa Sol|Chapa Lua/);
+  await admin.goto("/admin/turmas");
+  await botao(admin, "Editar").click();
+  assert.ok(await admin.getByPlaceholder("Ex.: Chapa União").first().isDisabled());
+  assert.ok(await botao(admin, "Excluir").isDisabled());
+  await admin.getByText(/As chapas ficam bloqueadas/).waitFor();
+  await botao(admin, "Cancelar edição").click();
   await urna.reload();
   await urna.getByRole("heading", { name: "Escolha uma chapa" }).waitFor();
   await painel(urna, pin, "Sair da votação");
@@ -70,7 +91,7 @@ test("cadastro, votação e consulta do resultado", async t => {
   await urna.getByText("Votação encerrada.").waitFor();
   await botao(aluno, "Atualizar").click();
   await aluno.getByText(/Vencedora: Chapa Sol/).waitFor();
-  for (const [chapa, votos] of [["Chapa Sol", "1 voto"], ["Chapa Lua", "0 votos"]]) {
+  for (const [chapa, votos] of [["Chapa Sol revisada", "1 voto"], ["Chapa Lua", "0 votos"]]) {
     const cartao = aluno.locator(".card").filter({ has: aluno.getByText(chapa, { exact: true }) });
     await cartao.getByText(votos, { exact: true }).waitFor();
   }

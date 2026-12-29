@@ -3,15 +3,15 @@ import { once } from "node:events";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 
 test("fluxo escolar: abertura, voto, apuração, edição e relatório", async () => {
-  process.env.DATABASE_PATH = ":memory:";
+  process.env.DATABASE_PATH = join(await mkdtemp(join(tmpdir(), "eleicao-db-")), "test.sqlite");
   process.env.JWT_SECRET = randomBytes(32).toString("hex");
   process.env.ADMIN_RESET_PIN = "";
   process.env.VOTE_COOLDOWN_SECONDS = "15";
-  process.env.PIN_RATE_LIMIT_MAX = "5";
+  process.env.PIN_RATE_LIMIT_MAX = "6";
   process.env.PIN_RATE_LIMIT_WINDOW_SECONDS = "60";
   process.env.UPLOADS_PATH = await mkdtemp(join(tmpdir(), "eleicaogil-smoke-"));
 
@@ -47,6 +47,25 @@ test("fluxo escolar: abertura, voto, apuração, edição e relatório", async (
       method: "POST", data: { username: "admin-teste", password },
     });
 
+    const { default: sharp } = await import("sharp");
+    const logo = async (bytes, mime, expected) => {
+      const body = new FormData();
+      body.append("file", new Blob([bytes], { type: mime }), "logo.png");
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/admin/branding/logo`, {
+        method: "POST", headers: { Authorization: `Bearer ${admin}` }, body,
+      });
+      assert.equal(response.status, expected);
+    };
+    for (const format of ["png", "jpeg", "webp"]) {
+      const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: "red" } }).toFormat(format).toBuffer();
+      await logo(bytes, `image/${format}`, 200);
+      assert.equal((await json("/public/branding", 200)).logoUrl, "/uploads/logo.png");
+    }
+    await logo("texto", "image/png", 400);
+    await logo(Buffer.alloc(3 * 1024 * 1024 + 1), "image/png", 413);
+    await json("/admin/branding/logo", 200, { method: "DELETE", token: admin });
+    assert.equal((await json("/public/branding", 200)).logoUrl, null);
+
     const chapas = [
       { nome_chapa: "Chapa A", representante: "Representante A", vice: "Vice A" },
       { nome_chapa: "Chapa B", representante: "Representante B", vice: "Vice B" },
@@ -62,27 +81,60 @@ test("fluxo escolar: abertura, voto, apuração, edição e relatório", async (
     const { token: aluno } = await json("/aluno/entrar", 200, {
       method: "POST", data: { turmaId, senha: dadosTurma.senha_aluno },
     });
+    const { default: Database } = await import("better-sqlite3");
+    const bloqueada = await json("/admin/turmas", 201, {
+      method: "POST", token: admin, data: { ...dadosTurma, nome: "Turma de bloqueio" },
+    });
+    const lock = new Database(process.env.DATABASE_PATH);
+    lock.exec("BEGIN IMMEDIATE");
+    try {
+      await json("/urna/iniciar", 503, { method: "POST", data: { turmaId: bloqueada.id, pin: bloqueada.pin } });
+      await json("/health", 200);
+    } finally {
+      lock.close();
+    }
+    await json(`/admin/turmas/${bloqueada.id}`, 200, { method: "DELETE", token: admin });
+    await json("/urna/iniciar", 401, { method: "POST", data: { turmaId, pin: "errado" } });
     const { token: urna, remainingSeconds } = await json("/urna/iniciar", 200, { method: "POST", data: controle });
     assert.equal(remainingSeconds, 0);
-    const voto = await json("/urna/votar", 200, { method: "POST", token: urna, data: { chapaId } });
+    const pedido = { method: "POST", token: urna, data: { chapaId, codigo: randomUUID() } };
+    const voto = await json("/urna/votar", 200, pedido);
+    await json("/urna/votar", 200, pedido);
+    assert.equal(db.prepare("SELECT COUNT(*) AS total FROM votos").get().total, 1);
     assert.equal(voto.cooldownSeconds, 15);
     await json("/urna/reiniciar", 200, { method: "POST", data: controle });
     const retomada = await json("/urna/iniciar", 200, { method: "POST", data: controle });
     assert.ok(retomada.remainingSeconds > 0 && retomada.remainingSeconds <= 15);
     const espera = await json("/urna/votar", 429, {
-      method: "POST", token: retomada.token, data: { chapaId },
+      method: "POST", token: retomada.token, data: { chapaId, codigo: randomUUID() },
     });
     assert.equal(espera.error, "COOLDOWN");
     assert.equal(espera.cooldownSeconds, 15);
     assert.ok(espera.remainingSeconds > 0 && espera.remainingSeconds <= retomada.remainingSeconds);
     assert.equal((await json("/aluno/minha-turma", 200, { token: aluno })).resultado, null);
 
+    const [parcial] = await json("/admin/apuracao", 200, { token: admin });
+    assert.equal(parcial.totalVotos, 1);
+    assert.deepEqual(parcial.chapas, []);
+    assert.equal(parcial.vencedor, undefined);
+    await json(`/admin/turmas/${turmaId}`, 409, { method: "DELETE", token: admin });
+    const partialPdf = await fetch(`http://127.0.0.1:${server.address().port}/admin/turmas/${turmaId}/resultado.pdf`, {
+      headers: { Authorization: `Bearer ${admin}` },
+    });
+    assert.equal(partialPdf.status, 200);
+    const { execFileSync } = await import("node:child_process");
+    if (process.env.CHECK_PDF === "1") {
+      const text = execFileSync("pdftotext", ["-", "-"], { input: Buffer.from(await partialPdf.arrayBuffer()) }).toString();
+      assert.match(text, /PARCIAL/);
+      assert.doesNotMatch(text, /Vencedora|Chapa A|Chapa B/);
+    }
     const edit = { ...dadosTurma, nome: "Turma revisada", status: "ABERTA" };
     await json(`/admin/turmas/${turmaId}`, 200, { method: "PUT", token: admin, data: edit });
     assert.equal((await json(`/admin/turmas/${turmaId}`, 409, {
       method: "PUT", token: admin, data: { ...edit, chapas: [chapas[1]] },
     })).error, "CHAPAS_COM_VOTOS");
     await json("/urna/encerrar", 200, { method: "POST", data: controle });
+    await json(`/admin/turmas/${turmaId}`, 403, { method: "DELETE", token: admin, data: { nome: edit.nome, senha: "incorreta" } });
     const resultado = await json("/aluno/minha-turma", 200, { token: aluno });
     assert.equal(resultado.resultado.vencedor, "Chapa A");
     assert.equal(resultado.chapas.find((chapa) => chapa.id === chapaId).votos, 1);
@@ -99,10 +151,15 @@ test("fluxo escolar: abertura, voto, apuração, edição e relatório", async (
     })).error, "RESET_NOT_CONFIGURED");
     await json("/urna/reabrir", 200, { method: "POST", data: controle });
     assert.equal((await json("/urna/votar", 409, {
-      method: "POST", token: urna, data: { chapaId },
+      method: "POST", token: urna, data: { chapaId, codigo: randomUUID() },
     })).error, "TURMA_NAO_ABERTA");
     const [apuracao] = await json("/admin/apuracao", 200, { token: admin });
-    assert.equal(apuracao.chapas.find((chapa) => chapa.id === chapaId).votos, 1);
+    assert.equal(apuracao.totalVotos, 1);
+    assert.deepEqual(apuracao.chapas, []);
+    const registros = db.prepare("SELECT acao, detalhes FROM auditoria WHERE acao LIKE 'URNA_%' ORDER BY id").all();
+    assert.deepEqual(registros.map(r => r.acao), ["URNA_PIN_INVALIDO", "URNA_ABRIR", "URNA_RETOMAR", "URNA_ENCERRAR", "URNA_REABRIR"]);
+    assert.ok(registros.every(r => /^turmaId=\d+;totalVotos=\d+$/.test(r.detalhes)));
+    await json(`/admin/turmas/${turmaId}`, 200, { method: "DELETE", token: admin, data: { nome: edit.nome, senha: password } });
 
     const vazia = await json("/admin/turmas", 201, {
       method: "POST", token: admin,

@@ -1,3 +1,4 @@
+import { asyncRoute } from "../utils/asyncRoute.js";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
@@ -7,7 +8,7 @@ import { conferirComLimite, responderEspera } from "../utils/rateLimit.js";
 
 export const authRouter = Router();
 
-authRouter.post("/login", async (req, res) => {
+authRouter.post("/login", asyncRoute(async (req, res) => {
   const schema = z.object({ username: z.string().min(1), password: z.string().min(1) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
@@ -23,4 +24,4 @@ authRouter.post("/login", async (req, res) => {
 
   const token = signAdminToken({ type: "admin", adminId: admin.id, username: admin.username });
   return res.json({ token, admin: { id: admin.id, username: admin.username } });
-});
+}));

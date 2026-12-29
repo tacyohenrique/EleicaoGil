@@ -13,6 +13,18 @@ export default function AdminBranding() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  async function remover() {
+    setBusy(true);
+    setErro(null);
+    try {
+      await api("/admin/branding/logo", { method: "DELETE", headers: authHeader() });
+      setLogoUrl(null);
+      window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: null }));
+      setMsg("Logo removida.");
+    } catch (e) { setErro(explicar(e)); }
+    finally { setBusy(false); }
+  }
+
   async function enviar(file: File) {
     setErro(null);
     setMsg(null);
@@ -22,7 +34,9 @@ export default function AdminBranding() {
       body.append("file", file);
       await api("/admin/branding/logo", { method: "POST", headers: authHeader(), body });
       setMsg("Logo atualizada.");
-      setLogoUrl(enderecoDaLogo());
+      const url = enderecoDaLogo();
+      setLogoUrl(url);
+      window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: url }));
     } catch (e) {
       setErro(explicar(e, {
         FILE_TOO_LARGE: "A imagem passa de 3 MB. Escolha uma menor.",
@@ -50,6 +64,7 @@ export default function AdminBranding() {
             : <span className="page-subtitle">Sem logo</span>}
         </div>
 
+        {logoUrl && <button type="button" disabled={busy} onClick={remover}>Remover logo</button>}
         <Campo rotulo="Escolher imagem" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
           ajuda="PNG, JPG ou WEBP de até 3 MB. Imagem quadrada, como 512x512, fica melhor."
           onChange={(e) => {

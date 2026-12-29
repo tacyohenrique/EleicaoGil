@@ -1,7 +1,9 @@
+import { asyncRoute } from "../utils/asyncRoute.js";
 import { apurar, textoResultado } from "../utils/apuracao.js";
 import { Router, type NextFunction, type Response } from "express";
 import { z } from "zod";
 import multer from "multer";
+import sharp from "sharp";
 import fs from "fs";
 import path from "path";
 import { db } from "../db.js";
@@ -31,7 +33,7 @@ function audit(req: AuthedRequest, acao: string, detalhes?: string) {
 
 adminRouter.get("/turmas", (_req, res) => {
   const turmas = db
-    .prepare("SELECT id, nome, periodo, status, pin_hint FROM turmas ORDER BY id")
+    .prepare("SELECT id, nome, periodo, status, pin_hint, (SELECT COUNT(*) FROM votos WHERE turma_id = turmas.id) AS totalVotos, (SELECT COUNT(*) FROM auditoria WHERE acao = 'URNA_REABRIR' AND detalhes LIKE 'turmaId=' || turmas.id || ';%') AS reaberturas FROM turmas ORDER BY id")
     .all() as any[];
   const chapas = db
     .prepare("SELECT id, turma_id, nome_chapa, representante, vice, avatar_url FROM chapas ORDER BY turma_id, id")
@@ -51,7 +53,7 @@ const chapaSchema = z.object({
   avatar_url:    z.string().url().optional().nullable()
 });
 
-adminRouter.post("/turmas", async (req: AuthedRequest, res) => {
+adminRouter.post("/turmas", asyncRoute(async (req: AuthedRequest, res) => {
   const schema = z.object({
     nome:        z.string().min(1),
     periodo:     z.string().min(1),
@@ -90,9 +92,9 @@ adminRouter.post("/turmas", async (req: AuthedRequest, res) => {
   const turmaId = tx();
   audit(req, "CRIAR_TURMA", `turmaId=${turmaId}`);
   return res.status(201).json({ id: turmaId, pin });
-});
+}));
 
-adminRouter.put("/turmas/:id", async (req: AuthedRequest, res) => {
+adminRouter.put("/turmas/:id", asyncRoute(async (req: AuthedRequest, res) => {
   const turmaId = Number(req.params.id);
   if (!Number.isFinite(turmaId)) return res.status(400).json({ error: "INVALID_ID" });
 
@@ -114,8 +116,9 @@ adminRouter.put("/turmas/:id", async (req: AuthedRequest, res) => {
   const senhaHash = senha_aluno ? await hashPassword(senha_aluno) : null;
 
   const tx = db.transaction(() => {
-    const turma = db.prepare("SELECT id FROM turmas WHERE id=?").get(turmaId);
+    const turma = db.prepare("SELECT id, status FROM turmas WHERE id=?").get(turmaId) as { id: number; status: string } | undefined;
     if (!turma) return "NOT_FOUND";
+    if (turma.status !== status && !(turma.status === "ABERTA" && status === "ENCERRADA")) return "ESTADO_INVALIDO";
 
     const temVotos = Boolean(db.prepare("SELECT 1 FROM votos WHERE turma_id=? LIMIT 1").get(turmaId));
     if (temVotos) {
@@ -152,20 +155,34 @@ adminRouter.put("/turmas/:id", async (req: AuthedRequest, res) => {
 
   const result = tx.immediate();
   if (result === "NOT_FOUND") return res.status(404).json({ error: result });
+  if (result === "ESTADO_INVALIDO") return res.status(409).json({ error: result });
   if (result === "CHAPAS_COM_VOTOS") return res.status(409).json({ error: result });
   audit(req, "ATUALIZAR_TURMA", `turmaId=${turmaId}`);
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete("/turmas/:id", (req: AuthedRequest, res) => {
+adminRouter.delete("/turmas/:id", asyncRoute(async (req: AuthedRequest, res) => {
   const turmaId = Number(req.params.id);
-  if (!Number.isFinite(turmaId)) return res.status(400).json({ error: "INVALID_ID" });
-  db.prepare("DELETE FROM turmas WHERE id=?").run(turmaId);
-  audit(req, "DELETAR_TURMA", `turmaId=${turmaId}`);
+  if (!Number.isSafeInteger(turmaId) || turmaId < 1) return res.status(400).json({ error: "INVALID_ID" });
+  const admin = db.prepare("SELECT password_hash FROM admins WHERE id=?").get(req.admin!.adminId) as { password_hash: string };
+  const senha = req.body?.senha;
+  const autorizada = typeof senha === "string" && await verifyPassword(senha, admin.password_hash);
+  const excluir = db.transaction(() => {
+    const turma = db.prepare("SELECT nome, status FROM turmas WHERE id=?").get(turmaId) as { nome: string; status: string } | undefined;
+    if (!turma) return 404;
+    if (turma.status === "ABERTA") return 409;
+    if (db.prepare("SELECT 1 FROM votos WHERE turma_id=? LIMIT 1").get(turmaId)
+      && (!autorizada || req.body?.nome !== turma.nome)) return 403;
+    db.prepare("DELETE FROM turmas WHERE id=?").run(turmaId);
+    audit(req, "DELETAR_TURMA", `turmaId=${turmaId}`);
+    return 200;
+  });
+  const status = excluir.immediate();
+  if (status !== 200) return res.status(status).json({ error: status === 409 ? "TURMA_ABERTA" : status === 404 ? "NOT_FOUND" : "CONFIRMACAO_INVALIDA" });
   res.json({ ok: true });
-});
+}));
 
-adminRouter.post("/turmas/:id/regen-pin", async (req: AuthedRequest, res) => {
+adminRouter.post("/turmas/:id/regen-pin", asyncRoute(async (req: AuthedRequest, res) => {
   const turmaId = Number(req.params.id);
   if (!Number.isFinite(turmaId)) return res.status(400).json({ error: "INVALID_ID" });
   const pin = generatePin6();
@@ -174,7 +191,7 @@ adminRouter.post("/turmas/:id/regen-pin", async (req: AuthedRequest, res) => {
   if (changes === 0) return res.status(404).json({ error: "NOT_FOUND" });
   audit(req, "REGERAR_PIN", `turmaId=${turmaId}`);
   res.json({ pin });
-});
+}));
 
 function apuracaoData() {
   const turmas = db.prepare("SELECT id, nome, periodo, status FROM turmas ORDER BY id").all() as any[];
@@ -197,7 +214,9 @@ function apuracaoData() {
 
   return turmas.map((t) => {
     const cs = chapasByTurma.get(t.id) || [];
-    return { ...t, chapas: cs, ...apurar(cs) };
+    const totalVotos = cs.reduce((sum, c) => sum + c.votos, 0);
+    if (t.status !== "ENCERRADA") return { ...t, totalVotos, chapas: [] };
+    return { ...t, totalVotos, chapas: cs, ...apurar(cs) };
   });
 }
 
@@ -211,6 +230,11 @@ adminRouter.get("/apuracao/pdf", (req: AuthedRequest, res) => {
   pdfHeader(doc, "Apuração Geral");
   for (const t of data) {
     section(doc, `${t.nome} — ${t.periodo} (${nomeDoStatus(t.status)})`);
+    if (t.status !== "ENCERRADA") {
+      doc.fontSize(11).text(`PARCIAL — Total de votos: ${t.totalVotos}`);
+      line(doc);
+      continue;
+    }
     for (const c of t.chapas) doc.fontSize(11).text(`${c.nome_chapa}: ${contarVotos(c.votos)}`);
     doc.fontSize(11).text(textoResultado(t));
     line(doc);
@@ -231,6 +255,12 @@ adminRouter.get("/turmas/:id/resultado.pdf", (req: AuthedRequest, res) => {
   doc.fontSize(11).text(`Período: ${data.periodo}`);
   doc.text(`Status: ${nomeDoStatus(data.status)}`);
   line(doc);
+  if (data.status !== "ENCERRADA") {
+    doc.fontSize(12).text(`PARCIAL — Total de votos: ${data.totalVotos}`);
+    doc.end();
+    audit(req, "GERAR_PDF_TURMA", `turmaId=${turmaId}`);
+    return;
+  }
   section(doc, "Votos por Chapa");
   for (const c of data.chapas)
     doc.fontSize(11).text(`${c.nome_chapa} (${c.representante} / ${c.vice}): ${contarVotos(c.votos)}`);
@@ -240,7 +270,7 @@ adminRouter.get("/turmas/:id/resultado.pdf", (req: AuthedRequest, res) => {
   audit(req, "GERAR_PDF_TURMA", `turmaId=${turmaId}`);
 });
 
-adminRouter.post("/zerar", async (req: AuthedRequest, res) => {
+adminRouter.post("/zerar", asyncRoute(async (req: AuthedRequest, res) => {
   const schema = z.object({
     confirmText:   z.string().min(1),
     password:      z.string().min(1),
@@ -268,7 +298,7 @@ adminRouter.post("/zerar", async (req: AuthedRequest, res) => {
 
   audit(req, "ZERAR_ELEICAO", "Todos os votos zerados; turmas resetadas.");
   res.json({ ok: true });
-});
+}));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024 } });
 
@@ -280,16 +310,29 @@ function receberLogo(req: AuthedRequest, res: Response, next: NextFunction) {
   });
 }
 
-adminRouter.post("/branding/logo", receberLogo, (req: AuthedRequest, res) => {
+const logoPath = path.resolve(process.env.UPLOADS_PATH || "./uploads", "logo.png");
+
+adminRouter.post("/branding/logo", receberLogo, asyncRoute(async (req: AuthedRequest, res) => {
   const f = req.file;
   if (!f) return res.status(400).json({ error: "NO_FILE" });
-  if (!["image/png", "image/jpeg", "image/webp"].includes(f.mimetype))
+  const formats: Record<string, string> = { "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp" };
+  let png: Buffer;
+  try {
+    const image = sharp(f.buffer, { limitInputPixels: 16000000, failOn: "error" });
+    const { format } = await image.metadata();
+    if (!format || formats[f.mimetype] !== format) return res.status(400).json({ error: "INVALID_FILE_TYPE" });
+    png = await image.rotate().resize(1024, 1024, { fit: "inside", withoutEnlargement: true }).png().toBuffer();
+  } catch {
     return res.status(400).json({ error: "INVALID_FILE_TYPE" });
-
-  const uploadsDir = process.env.UPLOADS_PATH || "./uploads";
-  if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-  fs.writeFileSync(path.join(uploadsDir, "logo.png"), f.buffer);
-
+  }
+  fs.mkdirSync(path.dirname(logoPath), { recursive: true });
+  fs.writeFileSync(logoPath, png);
   audit(req, "ATUALIZAR_LOGO", `size=${f.size};mime=${f.mimetype}`);
-  res.json({ ok: true, logoUrl: "/uploads/logo.png" });
+  res.json({ ok: true, logoUrl: `/uploads/logo.png?t=${Date.now()}` });
+}));
+
+adminRouter.delete("/branding/logo", (req: AuthedRequest, res) => {
+  if (fs.existsSync(logoPath)) fs.unlinkSync(logoPath);
+  audit(req, "REMOVER_LOGO");
+  res.json({ ok: true, logoUrl: null });
 });

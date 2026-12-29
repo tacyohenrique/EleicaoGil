@@ -6,6 +6,7 @@ import type { Turma } from "../../types";
 import { useSessaoAdmin } from "./sessao";
 
 function resultado(t: Turma) {
+  if (t.status !== "ENCERRADA") return `Parcial: ${contarVotos(t.totalVotos ?? 0)}`;
   if (t.semVotos) return "Sem votos";
   return t.empate ? "Empate" : `Vencedora: ${t.vencedor ?? "-"}`;
 }

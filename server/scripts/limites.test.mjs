@@ -121,15 +121,15 @@ test("PIN e login da administração continuam protegidos", async () => {
 test("trocar o PIN derruba a urna aberta com o antigo", async () => {
   const { turmaId, pin, chapaId } = await criarTurma("Turma do PIN trocado");
   const antiga = await pedir("/urna/iniciar", { data: { turmaId, pin } });
-  assert.equal((await pedir("/urna/votar", { token: antiga.token, data: { chapaId } })).status, 200);
+  assert.equal((await pedir("/urna/votar", { token: antiga.token, data: { chapaId, codigo: crypto.randomUUID() } })).status, 200);
 
   const { pin: novo } = await pedir(`/admin/turmas/${turmaId}/regen-pin`, { token: admin, method: "POST" });
-  const voto = await pedir("/urna/votar", { token: antiga.token, data: { chapaId } });
+  const voto = await pedir("/urna/votar", { token: antiga.token, data: { chapaId, codigo: crypto.randomUUID() } });
   assert.deepEqual([voto.status, voto.error], [401, "PIN_TROCADO"]);
   assert.equal((await pedir("/urna/iniciar", { data: { turmaId, pin } })).status, 401);
 
   const nova = await pedir("/urna/iniciar", { data: { turmaId, pin: novo } });
-  assert.equal((await pedir("/urna/votar", { token: nova.token, data: { chapaId } })).status, 200);
+  assert.equal((await pedir("/urna/votar", { token: nova.token, data: { chapaId, codigo: crypto.randomUUID() } })).status, 200);
 });
 
 test("trocar o PIN de uma turma que não existe responde com erro", async () => {

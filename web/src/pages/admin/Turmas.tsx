@@ -30,6 +30,8 @@ function conferir(chapas: NewChapa[], senha: string) {
 
 export default function AdminTurmas() {
   const { sair, explicar } = useSessaoAdmin();
+  const [exclusao, setExclusao] = useState<Turma | null>(null);
+  const [edicao, setEdicao] = useState<Turma | null>(null);
   const [turmas, setTurmas] = useState<Turma[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [erroLista, setErroLista] = useState<string | null>(null);
@@ -59,16 +61,45 @@ export default function AdminTurmas() {
 
   useEffect(() => { void carregar(); }, []);
 
+  function editar(t: Turma) {
+    setEdicao(t);
+    setNome(t.nome);
+    setPeriodo(t.periodo);
+    setSenhaAluno("");
+    setChapas(t.chapas.map(c => ({ ...c })));
+    setErr(null);
+    setMsg(null);
+    window.scrollTo(0, 0);
+  }
+
+  function limpar() {
+    setEdicao(null);
+    setNome("");
+    setPeriodo("2026");
+    setSenhaAluno("");
+    setChapas([emptyChapa()]);
+  }
+
   async function criar(e: FormEvent) {
     e.preventDefault();
     if (ocupado) return;
     setMsg(null);
-    const falta = conferir(chapas, senhaAluno);
+    const falta = conferir(chapas, edicao && !senhaAluno ? "sem alteração" : senhaAluno);
     setErr(falta);
     if (falta) return;
 
     setOcupado(true);
     try {
+      if (edicao) {
+        await api(`/admin/turmas/${edicao.id}`, {
+          method: "PUT", headers: authHeader(),
+          body: JSON.stringify({ nome, periodo, status: edicao.status, senha_aluno: senhaAluno || undefined, chapas })
+        });
+        limpar();
+        setMsg("Turma atualizada.");
+        await carregar();
+        return;
+      }
       const resp = await api<{ id: number; pin: string }>("/admin/turmas", {
         method: "POST",
         headers: authHeader(),
@@ -108,21 +139,45 @@ export default function AdminTurmas() {
     }
   }
 
-  async function deletar(turma: Turma) {
-    if (!confirm(`Excluir ${turma.nome} e as chapas? Os votos também serão removidos.`)) return;
-    setErr(null);
-    setMsg(null);
+  async function encerrar(t: Turma) {
+    if (!confirm(`Encerrar a votação de ${t.nome}?`)) return;
     try {
-      await api<{ ok: true }>(`/admin/turmas/${turma.id}`, { method: "DELETE", headers: authHeader() });
-      setMsg(`${turma.nome} foi excluída.`);
+      await api(`/admin/turmas/${t.id}`, {
+        method: "PUT", headers: authHeader(), body: JSON.stringify({ ...t, status: "ENCERRADA" })
+      });
       await carregar();
-    } catch (e) {
-      setErroLista(explicar(e));
+    } catch { setErr("Não foi possível encerrar a turma."); }
+  }
+
+  async function deletar(t: Turma, nome?: string, senha?: string) {
+    if (t.totalVotos && !senha) {
+      setExclusao(t);
+      return;
     }
+    if (!t.totalVotos && !confirm("Excluir a turma e seus dados?")) return;
+    try {
+      await api(`/admin/turmas/${t.id}`, { method: "DELETE", headers: authHeader(), body: JSON.stringify({ nome, senha }) });
+      setExclusao(null);
+      await carregar();
+    } catch { setErr("Não foi possível excluir. Confira o nome, a senha e a situação da turma."); }
   }
 
   return (
     <main className="container pilha">
+      {exclusao && <dialog open aria-labelledby="confirmar-exclusao">
+        <form onSubmit={event => {
+          event.preventDefault();
+          const campos = new FormData(event.currentTarget);
+          void deletar(exclusao, String(campos.get("nome")), String(campos.get("senha")));
+        }}>
+          <h2 id="confirmar-exclusao">Excluir turma com votos?</h2>
+          <p>Esta ação apaga os votos. Digite o nome exato de {exclusao.nome} e sua senha de administração.</p>
+          <label>Nome da turma<input className="input" name="nome" required /></label>
+          <label>Senha de administração<input className="input" type="password" name="senha" required autoComplete="current-password" /></label>
+          <button type="button" onClick={() => setExclusao(null)}>Cancelar</button>
+          <button type="submit" className="btn btn-danger">Confirmar exclusão</button>
+        </form>
+      </dialog>}
       <div>
         <h1 className="page-title">Turmas</h1>
         <p className="page-subtitle">
@@ -132,7 +187,7 @@ export default function AdminTurmas() {
       </div>
 
       <form className="card" onSubmit={criar}>
-        <h2 className="titulo-secao">Criar turma</h2>
+        <h2 className="titulo-secao">{edicao ? "Editar turma" : "Criar turma"}</h2>
 
         <div className="grid">
           <div className="col-6">
@@ -145,7 +200,7 @@ export default function AdminTurmas() {
           </div>
           <div className="col-6">
             <Campo rotulo="Senha dos alunos" value={senhaAluno} onChange={(e) => setSenhaAluno(e.target.value)}
-              placeholder="Ex.: turmaA2026" autoComplete="off" maxLength={40} required
+              placeholder="Ex.: turmaA2026" autoComplete="off" maxLength={40} required={!edicao}
               ajuda="Mínimo de 3 caracteres. Compartilhe com a turma para abrir o painel de consulta." />
           </div>
         </div>
@@ -154,7 +209,7 @@ export default function AdminTurmas() {
 
         <div className="list">
           {chapas.map((c, i) => (
-            <fieldset key={i} className="chapa-section">
+            <fieldset key={i} disabled={Boolean(edicao?.totalVotos)} className="chapa-section">
               <legend className="so-leitor">Chapa {i + 1}</legend>
               <div className="chapa-section-header">
                 <span className="chapa-section-title" aria-hidden>Chapa {i + 1}</span>
@@ -186,11 +241,13 @@ export default function AdminTurmas() {
         {err && <div className="error" role="alert">{err}</div>}
 
         <div className="acoes">
-          {chapas.length < 10 && (
+          {edicao && <button type="button" onClick={limpar}>Cancelar edição</button>}
+          {edicao?.totalVotos ? <p>As chapas ficam bloqueadas após o primeiro voto para preservar a apuração.</p> : null}
+          {!edicao?.totalVotos && chapas.length < 10 && (
             <button type="button" className="btn btn-outline" onClick={addChapa}>+ Adicionar chapa</button>
           )}
           <button type="submit" className="btn btn-primary" aria-disabled={ocupado}>
-            Criar turma e gerar PIN
+            {edicao ? "Salvar alterações" : "Criar turma e gerar PIN"}
           </button>
         </div>
       </form>
@@ -217,15 +274,18 @@ export default function AdminTurmas() {
                   <h3 className="nome-turma">{t.nome} ({t.periodo})</h3>
                   <div className="marcas">
                     <Situacao status={t.status} />
+                    {!!t.reaberturas && <span role="alert">Atenção: turma reaberta após encerramento.</span>}
                     <span className="badge">{contarChapas(t.chapas.length)}</span>
                   </div>
                 </div>
                 <div className="marcas">
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => editar(t)}>Editar</button>
+                  {t.status === "ABERTA" && <button type="button" className="btn btn-outline btn-sm" onClick={() => encerrar(t)}>Encerrar</button>}
                   <button type="button" className="btn btn-outline btn-sm" onClick={() => regenPin(t)}
                     aria-label={`Trocar PIN de ${t.nome}`}>
                     Trocar PIN
                   </button>
-                  <button type="button" className="btn btn-danger btn-sm" onClick={() => deletar(t)}
+                  <button type="button" className="btn btn-danger btn-sm" style={{ marginLeft: 24 }} disabled={t.status === "ABERTA"} onClick={() => deletar(t)}
                     aria-label={`Excluir ${t.nome}`}>
                     Excluir
                   </button>

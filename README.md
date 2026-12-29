@@ -1,6 +1,7 @@
 # EleicaoGil
 
 [![CI](https://github.com/tacyohenrique/EleicaoGil/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tacyohenrique/EleicaoGil/actions/workflows/ci.yml)
+**Português** · [English](README.en.md)
 
 Aplicação de votação escolar para eleger representantes e vices por turma. O painel administrativo cadastra as chapas, gera PINs de mesário e exporta a apuração em PDF. A urna registra votos presenciais. O painel do aluno mostra o resultado da própria turma depois do encerramento.
 
@@ -43,6 +44,8 @@ Para gerar um segredo com o Node, rode localmente:
 node -p "require('node:crypto').randomBytes(32).toString('hex')"
 npm run dev
 ```
+
+Em um banco de teste vazio, execute `npm run seed` em `server/` antes de iniciar a API. Anote os PINs e as senhas de consulta exibidos uma única vez. No login de administrador, use as credenciais iniciais configuradas no ambiente. Na urna, escolha a Turma 01 e use o PIN no painel do mesário. No painel do aluno, selecione a Turma 12 e use sua senha para consultar a votação já encerrada.
 
 O servidor cria o banco configurado se ele ainda não existir. Em um banco já inicializado, mudar as variáveis do administrador inicial não troca a senha existente. Use um banco separado para demonstrações e testes. O seed opcional, `npm run seed`, cria turmas fictícias em um banco vazio de turmas e exibe os PINs uma vez no terminal.
 
@@ -133,3 +136,4 @@ A API e o Vite escutam apenas no computador local, em portas temporárias. O tes
 ## Quem fez
 
 [Tacyo Henrique](https://github.com/tacyohenrique) e [Erick Gustavo](https://github.com/erickgustavo2025).
+[Trello público](https://trello.com/b/FvwmJyCc)
