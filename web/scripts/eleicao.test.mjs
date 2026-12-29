@@ -45,15 +45,35 @@ test("cadastro, votação e consulta do resultado", async t => {
   const { pagina, senha } = await iniciarEleicao(t);
   const admin = await pagina();
   const pin = await cadastrar(admin, senha);
+  await botao(admin, "Editar").click();
+  await admin.getByPlaceholder("Ex.: Chapa União").first().fill("Chapa Sol revisada");
+  await botao(admin, "Salvar alterações").click();
+  await admin.getByText("Turma atualizada.").waitFor();
   const urna = await pagina();
   await urna.goto("/urna");
   await selecionarTurma(urna);
   await painel(urna, pin, "Iniciar votação");
   await botao(urna, /Chapa Sol/).click();
+  await urna.route("**/urna/votar", async route => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort("failed");
+  }, { times: 1 });
+  await botao(urna, "Confirmar voto").click();
+  await urna.getByText(/Confira a conexão/).waitFor();
   await botao(urna, "Confirmar voto").click();
   await urna.getByText("Voto registrado!").waitFor();
   assert.ok(await botao(urna, /Chapa Lua/).isDisabled());
 
+  await admin.goto("/admin/apuracao");
+  await admin.getByText("Parcial: 1 voto(s)").waitFor();
+  assert.doesNotMatch(await admin.locator("body").innerText(), /Vencedora|Chapa Sol|Chapa Lua/);
+  await admin.goto("/admin/turmas");
+  await botao(admin, "Editar").click();
+  assert.ok(await admin.getByPlaceholder("Ex.: Chapa União").first().isDisabled());
+  assert.ok(await botao(admin, "Excluir").isDisabled());
+  await admin.getByText(/As chapas ficam bloqueadas/).waitFor();
+  await botao(admin, "Cancelar edição").click();
   await urna.reload();
   await selecionarTurma(urna);
   await painel(urna, pin, "Retomar votação");
@@ -74,7 +94,7 @@ test("cadastro, votação e consulta do resultado", async t => {
   await urna.getByText("Votação encerrada.").waitFor();
   await botao(aluno, "Atualizar").click();
   await aluno.getByText(/Vencedora: Chapa Sol/).waitFor();
-  for (const [chapa, votos] of [["Chapa Sol", "1 voto"], ["Chapa Lua", "0 votos"]]) {
+  for (const [chapa, votos] of [["Chapa Sol revisada", "1 voto"], ["Chapa Lua", "0 votos"]]) {
     const cartao = aluno.locator(".card").filter({ has: aluno.getByText(chapa, { exact: true }) });
     await cartao.getByText(votos, { exact: true }).waitFor();
   }

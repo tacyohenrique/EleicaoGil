@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { randomBytes } from "node:crypto";
 
 import { initDb, db } from "./db.js";
 import { nowIso } from "./utils/time.js";
@@ -23,11 +24,12 @@ async function main() {
     for (let i = 1; i <= 12; i++) {
       const pin = generatePin6();
       const pinHash = await hashPin(pin);
+      const senha = randomBytes(9).toString("base64url");
       const nome = `Turma ${i.toString().padStart(2, "0")}`;
       const periodo = "2026";
       const info = db.prepare(
-        "INSERT INTO turmas (nome, periodo, status, pin_hash, pin_hint, created_at) VALUES (?,?,?,?,?,?)"
-      ).run(nome, periodo, "NAO_INICIADA", pinHash, null, nowIso());
+        "INSERT INTO turmas (nome, periodo, status, pin_hash, pin_hint, senha_aluno_hash, created_at) VALUES (?,?,?,?,?,?,?)"
+      ).run(nome, periodo, "NAO_INICIADA", pinHash, null, await hashPassword(senha), nowIso());
       const turmaId = Number(info.lastInsertRowid);
 
       db.prepare(
@@ -37,7 +39,11 @@ async function main() {
         "INSERT INTO chapas (turma_id, nome_chapa, representante, vice, avatar_url, created_at) VALUES (?,?,?,?,?,?)"
       ).run(turmaId, "Chapa Avança", `Representante ${i}B`, `Vice ${i}B`, null, nowIso());
 
-      console.log(`${nome} -> PIN ${pin}`);
+      if (i === 12) {
+        db.prepare("UPDATE turmas SET status='ENCERRADA' WHERE id=?").run(turmaId);
+        db.prepare("INSERT INTO votos (turma_id, chapa_id, created_at) SELECT turma_id, id, ? FROM chapas WHERE turma_id=? ORDER BY id LIMIT 1").run(nowIso(), turmaId);
+      }
+      console.log(`${nome} -> PIN ${pin} | Senha do aluno: ${senha}${i === 12 ? " | Encerrada" : ""}`);
     }
   }
 

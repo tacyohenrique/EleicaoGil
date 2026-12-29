@@ -7,6 +7,8 @@ type NewChapa = { nome_chapa: string; representante: string; vice: string };
 const emptyChapa = (): NewChapa => ({ nome_chapa: "", representante: "", vice: "" });
 
 export default function AdminTurmas() {
+  const [exclusao, setExclusao] = useState<Turma | null>(null);
+  const [edicao, setEdicao] = useState<Turma | null>(null);
   const [turmas, setTurmas] = useState<Turma[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -34,15 +36,44 @@ export default function AdminTurmas() {
 
   useEffect(() => { carregar(); }, []);
 
+  function editar(t: Turma) {
+    setEdicao(t);
+    setNome(t.nome);
+    setPeriodo(t.periodo);
+    setSenhaAluno("");
+    setChapas(t.chapas.map(c => ({ ...c })));
+    setErr(null);
+    setMsg(null);
+    window.scrollTo(0, 0);
+  }
+
+  function limpar() {
+    setEdicao(null);
+    setNome("");
+    setPeriodo("2026");
+    setSenhaAluno("");
+    setChapas([emptyChapa()]);
+  }
+
   async function criar() {
     setErr(null);
     setMsg(null);
 
     const chapasFilled = chapas.filter((c) => c.nome_chapa.trim());
     if (chapasFilled.length === 0) { setErr("Preencha ao menos uma chapa."); return; }
-    if (!senhaAluno.trim()) { setErr("Defina uma senha para os alunos."); return; }
+    if (!edicao && !senhaAluno.trim()) { setErr("Defina uma senha para os alunos."); return; }
 
     try {
+      if (edicao) {
+        await api(`/admin/turmas/${edicao.id}`, {
+          method: "PUT", headers: authHeader(),
+          body: JSON.stringify({ nome, periodo, status: edicao.status, senha_aluno: senhaAluno || undefined, chapas: chapasFilled })
+        });
+        limpar();
+        setMsg("Turma atualizada.");
+        await carregar();
+        return;
+      }
       const resp = await api<{ id: number; pin: string }>("/admin/turmas", {
         method: "POST",
         headers: authHeader(),
@@ -73,17 +104,27 @@ export default function AdminTurmas() {
     }
   }
 
-  async function deletar(turmaId: number) {
-    if (!confirm("Excluir turma e chapas? Os votos também serão removidos.")) return;
-    setErr(null);
-    setMsg(null);
+  async function encerrar(t: Turma) {
+    if (!confirm(`Encerrar a votação de ${t.nome}?`)) return;
     try {
-      await api<{ ok: true }>(`/admin/turmas/${turmaId}`, { method: "DELETE", headers: authHeader() });
-      setMsg("Turma excluída.");
+      await api(`/admin/turmas/${t.id}`, {
+        method: "PUT", headers: authHeader(), body: JSON.stringify({ ...t, status: "ENCERRADA" })
+      });
       await carregar();
-    } catch {
-      setErr("Falha ao excluir.");
+    } catch { setErr("Não foi possível encerrar a turma."); }
+  }
+
+  async function deletar(t: Turma, nome?: string, senha?: string) {
+    if (t.totalVotos && !senha) {
+      setExclusao(t);
+      return;
     }
+    if (!t.totalVotos && !confirm("Excluir a turma e seus dados?")) return;
+    try {
+      await api(`/admin/turmas/${t.id}`, { method: "DELETE", headers: authHeader(), body: JSON.stringify({ nome, senha }) });
+      setExclusao(null);
+      await carregar();
+    } catch { setErr("Não foi possível excluir. Confira o nome, a senha e a situação da turma."); }
   }
 
   const badge = (s: Turma["status"]) => {
@@ -94,6 +135,20 @@ export default function AdminTurmas() {
 
   return (
     <div className="container">
+      {exclusao && <dialog open aria-labelledby="confirmar-exclusao">
+        <form onSubmit={event => {
+          event.preventDefault();
+          const campos = new FormData(event.currentTarget);
+          void deletar(exclusao, String(campos.get("nome")), String(campos.get("senha")));
+        }}>
+          <h2 id="confirmar-exclusao">Excluir turma com votos?</h2>
+          <p>Esta ação apaga os votos. Digite o nome exato de {exclusao.nome} e sua senha de administração.</p>
+          <label>Nome da turma<input className="input" name="nome" required /></label>
+          <label>Senha de administração<input className="input" type="password" name="senha" required autoComplete="current-password" /></label>
+          <button type="button" onClick={() => setExclusao(null)}>Cancelar</button>
+          <button type="submit" className="btn btn-danger">Confirmar exclusão</button>
+        </form>
+      </dialog>}
       <div style={{ marginBottom: 20 }}>
         <p className="page-title">Turmas (Admin)</p>
         <p className="page-subtitle">
@@ -136,6 +191,8 @@ export default function AdminTurmas() {
         <hr className="divider" />
 
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {edicao?.totalVotos ? <p>As chapas ficam bloqueadas após o primeiro voto para preservar a apuração.</p> : null}
+          <fieldset disabled={Boolean(edicao?.totalVotos)} style={{ border: 0, padding: 0 }}>
           {chapas.map((c, i) => (
             <div key={i} className="chapa-section">
               <div className="chapa-section-header">
@@ -168,14 +225,16 @@ export default function AdminTurmas() {
               </div>
             </div>
           ))}
+          </fieldset>
         </div>
 
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
-          {chapas.length < 10 && (
+          {!edicao?.totalVotos && chapas.length < 10 && (
             <button className="btn btn-outline" onClick={addChapa}>+ Adicionar chapa</button>
           )}
-          <button className="btn btn-primary" onClick={criar} disabled={!nome || !periodo || !senhaAluno}>
-            Criar turma e gerar PIN
+          {edicao && <button className="btn btn-outline" onClick={limpar}>Cancelar edição</button>}
+          <button className="btn btn-primary" onClick={criar} disabled={!nome || !periodo || (!edicao && !senhaAluno)}>
+            {edicao ? "Salvar alterações" : "Criar turma e gerar PIN"}
           </button>
           <button className="btn btn-outline" onClick={carregar}>Recarregar</button>
         </div>
@@ -206,15 +265,18 @@ export default function AdminTurmas() {
                   </div>
                   <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                     {badge(t.status)}
+                    {!!t.reaberturas && <span role="alert">Atenção: turma reaberta após encerramento.</span>}
                     {t.pin_hint && <span className="badge">{t.pin_hint}</span>}
                     <span className="badge">{t.chapas.length} chapa(s)</span>
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button className="btn btn-outline btn-sm" onClick={() => editar(t)}>Editar</button>
+                  {t.status === "ABERTA" && <button className="btn btn-outline btn-sm" onClick={() => encerrar(t)}>Encerrar</button>}
                   <button className="btn btn-outline btn-sm" onClick={() => regenPin(t.id)}>
                     Regerar PIN
                   </button>
-                  <button className="btn btn-danger btn-sm" onClick={() => deletar(t.id)}>
+                  <button className="btn btn-danger btn-sm" style={{ marginLeft: 24 }} disabled={t.status === "ABERTA"} onClick={() => deletar(t)}>
                     Excluir
                   </button>
                 </div>

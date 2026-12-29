@@ -18,6 +18,8 @@ function Header() {
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    const atualizar = (event: Event) => setLogoUrl((event as CustomEvent<string | null>).detail);
+    window.addEventListener("logo-atualizada", atualizar);
     (async () => {
       try {
         const b = await api<any>("/public/branding", { method: "GET" });
@@ -26,6 +28,7 @@ function Header() {
         setLogoUrl(null);
       }
     })();
+    return () => window.removeEventListener("logo-atualizada", atualizar);
   }, []);
 
   return (

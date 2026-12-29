@@ -15,6 +15,7 @@ export const db: Db = (() => {
   ensureDir(dbPath);
   const d = new Database(dbPath);
   d.pragma("journal_mode = WAL");
+  d.pragma("busy_timeout = 1000");
   return d;
 })();
 
@@ -74,6 +75,10 @@ export function initDb() {
   CREATE INDEX IF NOT EXISTS idx_votos_turma ON votos(turma_id);
   CREATE INDEX IF NOT EXISTS idx_votos_chapa ON votos(chapa_id);
   `);
+
+  const votos = db.prepare("PRAGMA table_info(votos)").all() as { name: string }[];
+  if (!votos.some(c => c.name === "codigo")) db.exec("ALTER TABLE votos ADD COLUMN codigo TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_votos_codigo ON votos(turma_id, codigo)");
 
   // migration: adiciona coluna se ainda não existir (banco já criado antes)
   const cols = db.prepare("PRAGMA table_info(turmas)").all() as any[];
