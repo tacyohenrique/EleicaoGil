@@ -1,6 +1,6 @@
 import { asyncRoute } from "../utils/asyncRoute.js";
 import { apurar, textoResultado } from "../utils/apuracao.js";
-import { Router } from "express";
+import { Router, type NextFunction, type Response } from "express";
 import { z } from "zod";
 import multer from "multer";
 import sharp from "sharp";
@@ -8,6 +8,7 @@ import fs from "fs";
 import path from "path";
 import { db } from "../db.js";
 import { requireAdmin, type AuthedRequest } from "../auth/middleware.js";
+import { contarVotos, nomeDoStatus } from "../utils/textos.js";
 import { nowIso } from "../utils/time.js";
 import { generatePin6, hashPin } from "../utils/pin.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
@@ -186,7 +187,8 @@ adminRouter.post("/turmas/:id/regen-pin", asyncRoute(async (req: AuthedRequest, 
   if (!Number.isFinite(turmaId)) return res.status(400).json({ error: "INVALID_ID" });
   const pin = generatePin6();
   const pinHash = await hashPin(pin);
-  db.prepare("UPDATE turmas SET pin_hash=?, pin_hint=NULL WHERE id=?").run(pinHash, turmaId);
+  const { changes } = db.prepare("UPDATE turmas SET pin_hash=?, pin_hint=NULL WHERE id=?").run(pinHash, turmaId);
+  if (changes === 0) return res.status(404).json({ error: "NOT_FOUND" });
   audit(req, "REGERAR_PIN", `turmaId=${turmaId}`);
   res.json({ pin });
 }));
@@ -227,13 +229,13 @@ adminRouter.get("/apuracao/pdf", (req: AuthedRequest, res) => {
   doc.pipe(res);
   pdfHeader(doc, "Apuração Geral");
   for (const t of data) {
-    section(doc, `${t.nome} — ${t.periodo} (${t.status})`);
+    section(doc, `${t.nome} — ${t.periodo} (${nomeDoStatus(t.status)})`);
     if (t.status !== "ENCERRADA") {
       doc.fontSize(11).text(`PARCIAL — Total de votos: ${t.totalVotos}`);
       line(doc);
       continue;
     }
-    for (const c of t.chapas) doc.fontSize(11).text(`${c.nome_chapa}: ${c.votos} voto(s)`);
+    for (const c of t.chapas) doc.fontSize(11).text(`${c.nome_chapa}: ${contarVotos(c.votos)}`);
     doc.fontSize(11).text(textoResultado(t));
     line(doc);
   }
@@ -251,7 +253,7 @@ adminRouter.get("/turmas/:id/resultado.pdf", (req: AuthedRequest, res) => {
   doc.pipe(res);
   pdfHeader(doc, `Resultado — ${data.nome}`);
   doc.fontSize(11).text(`Período: ${data.periodo}`);
-  doc.text(`Status: ${data.status}`);
+  doc.text(`Status: ${nomeDoStatus(data.status)}`);
   line(doc);
   if (data.status !== "ENCERRADA") {
     doc.fontSize(12).text(`PARCIAL — Total de votos: ${data.totalVotos}`);
@@ -261,7 +263,7 @@ adminRouter.get("/turmas/:id/resultado.pdf", (req: AuthedRequest, res) => {
   }
   section(doc, "Votos por Chapa");
   for (const c of data.chapas)
-    doc.fontSize(11).text(`${c.nome_chapa} (${c.representante} / ${c.vice}): ${c.votos}`);
+    doc.fontSize(11).text(`${c.nome_chapa} (${c.representante} / ${c.vice}): ${contarVotos(c.votos)}`);
   line(doc);
   doc.fontSize(12).text(textoResultado(data));
   doc.end();
@@ -300,9 +302,17 @@ adminRouter.post("/zerar", asyncRoute(async (req: AuthedRequest, res) => {
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024 } });
 
+function receberLogo(req: AuthedRequest, res: Response, next: NextFunction) {
+  upload.single("file")(req, res, (error: unknown) => {
+    if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE")
+      return res.status(413).json({ error: "FILE_TOO_LARGE" });
+    return error ? next(error) : next();
+  });
+}
+
 const logoPath = path.resolve(process.env.UPLOADS_PATH || "./uploads", "logo.png");
 
-adminRouter.post("/branding/logo", upload.single("file"), asyncRoute(async (req: AuthedRequest, res) => {
+adminRouter.post("/branding/logo", receberLogo, asyncRoute(async (req: AuthedRequest, res) => {
   const f = req.file;
   if (!f) return res.status(400).json({ error: "NO_FILE" });
   const formats: Record<string, string> = { "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp" };

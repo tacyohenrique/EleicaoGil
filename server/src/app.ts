@@ -13,6 +13,8 @@ import { urnaRouter } from "./routes/urna.routes.js";
 
 export function createApp() {
   const app = express();
+  // Atrás do nginx, req.ip vem do cabeçalho que ele envia. Sem proxy, o cabeçalho é ignorado.
+  app.set("trust proxy", Number(process.env.PROXIES_CONFIAVEIS) || 0);
   app.use(helmet({ contentSecurityPolicy: false }));
   app.use(cors({ origin: process.env.CORS_ORIGIN || "http://localhost:5173" }));
   app.use(express.json({ limit: "1mb" }));

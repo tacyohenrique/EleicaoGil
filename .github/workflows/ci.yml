@@ -61,7 +61,7 @@ jobs:
           export INITIAL_ADMIN_PASSWORD="$(openssl rand -hex 16)"
           docker compose config --quiet
           docker compose up --build --wait --wait-timeout 90
-          node server/scripts/reinicio.test.mjs
+          node server/scripts/reinicio.mjs
       - name: Encerrar ambiente de teste
         if: always()
         run: JWT_SECRET=ci ADMIN_RESET_PIN=ci docker compose down --volumes

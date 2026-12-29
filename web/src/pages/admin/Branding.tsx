@@ -1,26 +1,27 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { api, authHeader } from "../../api/client";
+import { Campo } from "../../components/Campo";
+import { useSessaoAdmin } from "./sessao";
+
+// O número no fim obriga o navegador a buscar a logo nova
+const enderecoDaLogo = () => `/uploads/logo.png?t=${Date.now()}`;
 
 export default function AdminBranding() {
-  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const { explicar } = useSessaoAdmin();
+  const [logoUrl, setLogoUrl] = useState<string | null>(enderecoDaLogo);
   const [erro, setErro] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    fetch("/api/public/branding").then(r => r.json()).then(b => setLogoUrl(b.logoUrl)).catch(() => setErro("Falha ao consultar a logo."));
-  }, []);
 
   async function remover() {
     setBusy(true);
     setErro(null);
     try {
-      const resp = await fetch("/api/admin/branding/logo", { method: "DELETE",
-        headers: { Authorization: `Bearer ${localStorage.getItem("admin_token")}` } });
-      if (!resp.ok) throw new Error();
+      await api("/admin/branding/logo", { method: "DELETE", headers: authHeader() });
       setLogoUrl(null);
       window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: null }));
       setMsg("Logo removida.");
-    } catch { setErro("Falha ao remover a logo."); }
+    } catch (e) { setErro(explicar(e)); }
     finally { setBusy(false); }
   }
 
@@ -29,96 +30,49 @@ export default function AdminBranding() {
     setMsg(null);
     setBusy(true);
     try {
-      if (file.size > 3 * 1024 * 1024) throw new Error("A logo deve ter no máximo 3 MB.");
-      const fd = new FormData();
-      fd.append("file", file);
-
-      const token = localStorage.getItem("admin_token") || "";
-      const resp = await fetch(`/api/admin/branding/logo`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd
-      });
-
-      if (!resp.ok) {
-        const j = await resp.json().catch(() => ({}));
-        throw new Error(JSON.stringify(j || { error: "UPLOAD_FAILED" }));
-      }
-
-      setMsg("Logo atualizada com sucesso.");
-      const { logoUrl } = await resp.json();
-      setLogoUrl(logoUrl);
-      window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: logoUrl }));
-    } catch (e: any) {
-      setErro(parseApiError(e?.message || "Falha ao enviar logo."));
+      const body = new FormData();
+      body.append("file", file);
+      await api("/admin/branding/logo", { method: "POST", headers: authHeader(), body });
+      setMsg("Logo atualizada.");
+      const url = enderecoDaLogo();
+      setLogoUrl(url);
+      window.dispatchEvent(new CustomEvent("logo-atualizada", { detail: url }));
+    } catch (e) {
+      setErro(explicar(e, {
+        FILE_TOO_LARGE: "A imagem passa de 3 MB. Escolha uma menor.",
+        INVALID_FILE_TYPE: "Tipo de arquivo inválido. Envie PNG, JPG ou WEBP."
+      }));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="container">
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Logo (Admin)</h2>
-        <div style={{ color: "var(--muted)", fontSize: 13 }}>
-          Envie uma imagem PNG, JPG ou WEBP de até 3 MB.
+    <main className="container">
+      <div className="card pilha">
+        <div>
+          <h1 className="page-title">Logo</h1>
+          <p className="page-subtitle">Ela aparece no topo do site.</p>
         </div>
 
-        {erro ? (
-          <div className="error" style={{ marginTop: 10 }}>
-            {erro}
-          </div>
-        ) : null}
-        {msg ? (
-          <div className="success" style={{ marginTop: 10 }}>
-            {msg}
-          </div>
-        ) : null}
+        {erro && <div className="error" role="alert">{erro}</div>}
+        {msg && <div className="success" role="status">{msg}</div>}
 
-        <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", marginTop: 14 }}>
-          <div
-            style={{
-              width: 90,
-              height: 90,
-              border: "1px solid var(--border)",
-              borderRadius: 12,
-              overflow: "hidden",
-              background: "#fff"
-            }}
-          >
-            {logoUrl && <img src={logoUrl} alt="Logo" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
-          </div>
-
-          <div style={{ flex: 1, minWidth: 260 }}>
-            {logoUrl && <button disabled={busy} onClick={remover}>Remover logo</button>}
-            <label>Selecionar arquivo</label>
-            <input
-              className="input"
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              disabled={busy}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void enviar(f);
-              }}
-            />
-            <div style={{ color: "var(--muted)", fontSize: 12, marginTop: 6 }}>
-              Dica: use uma imagem quadrada (ex.: 512x512) para melhor resultado.
-            </div>
-          </div>
+        <div className="logo-atual">
+          {logoUrl
+            ? <img src={logoUrl} alt="Logo atual" onError={() => setLogoUrl(null)} />
+            : <span className="page-subtitle">Sem logo</span>}
         </div>
+
+        {logoUrl && <button type="button" disabled={busy} onClick={remover}>Remover logo</button>}
+        <Campo rotulo="Escolher imagem" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+          ajuda="PNG, JPG ou WEBP de até 3 MB. Imagem quadrada, como 512x512, fica melhor."
+          onChange={(e) => {
+            const arquivo = e.target.files?.[0];
+            e.target.value = "";
+            if (arquivo) void enviar(arquivo);
+          }} />
       </div>
-    </div>
+    </main>
   );
-}
-
-function parseApiError(raw: string) {
-  try {
-    const j = JSON.parse(raw);
-    if (j?.error === "NO_FILE") return "Nenhum arquivo foi enviado.";
-    if (j?.error === "INVALID_FILE_TYPE") return "Tipo de arquivo inválido. Envie PNG/JPG/WEBP.";
-    return j?.error || raw;
-  } catch {
-    return raw;
-  }
 }

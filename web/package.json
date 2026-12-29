@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host",
     "test:proxy": "node --test scripts/proxy.test.mjs",
-    "test:e2e": "node --test scripts/eleicao.test.mjs",
+    "test:e2e": "node --test --test-concurrency=1 scripts/eleicao.test.mjs scripts/telas.test.mjs",
     "build": "tsc -p tsconfig.json && vite build",
     "preview": "vite preview --host"
   },
@@ -19,6 +19,7 @@
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "axe-core": "^4.14.1",
     "playwright": "1.66.1",
     "typescript": "^5.5.4",
     "vite": "^8.4.4"

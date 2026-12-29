@@ -1,96 +1,88 @@
 import { useEffect, useState } from "react";
 import { api, authHeader, downloadWithAuth } from "../../api/client";
+import { Situacao } from "../../components/Situacao";
+import { contarVotos } from "../../textos";
 import type { Turma } from "../../types";
+import { useSessaoAdmin } from "./sessao";
+
+function resultado(t: Turma) {
+  if (t.status !== "ENCERRADA") return `Parcial: ${contarVotos(t.totalVotos ?? 0)}`;
+  if (t.semVotos) return "Sem votos";
+  return t.empate ? "Empate" : `Vencedora: ${t.vencedor ?? "-"}`;
+}
 
 export default function AdminApuracao() {
-  const [data, setData] = useState<Turma[]>([]);
+  const { explicar } = useSessaoAdmin();
+  const [data, setData] = useState<Turma[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   async function carregar() {
-    setErr(null);
     try {
-      const resp = await api<Turma[]>("/admin/apuracao", { method: "GET", headers: authHeader() });
-      setData(resp);
-    } catch {
-      setErr("Falha ao carregar apuração.");
+      setData(await api<Turma[]>("/admin/apuracao", { headers: authHeader() }));
+      setErr(null);
+    } catch (e) {
+      setErr(explicar(e));
     }
   }
 
-  useEffect(() => {
-    carregar();
-  }, []);
+  useEffect(() => { void carregar(); }, []);
 
   async function baixar(path: string, fallback: string) {
     try {
       await downloadWithAuth(path, fallback);
-    } catch {
-      setErr("Não foi possível baixar o PDF (verifique se você está logado)." );
+      setErr(null);
+    } catch (e) {
+      setErr(explicar(e));
     }
   }
 
-  const badge = (s: Turma["status"]) => {
-    if (s === "ABERTA") return <span className="badge badge-open">ABERTA</span>;
-    if (s === "ENCERRADA") return <span className="badge badge-closed">ENCERRADA</span>;
-    return <span className="badge badge-wait">NÃO INICIADA</span>;
-  };
-
   return (
-    <div className="container">
+    <main className="container pilha">
       <div className="row">
         <div>
-          <h2 style={{ marginTop: 0 }}>Apuração (Admin)</h2>
-          <div style={{ color: "var(--muted)", fontSize: 13 }}>
-            O resultado por chapa fica disponível para a administração e os alunos após o encerramento.
-          </div>
+          <h1 className="page-title">Apuração</h1>
+          <p className="page-subtitle">Os alunos só veem o resultado da própria turma, depois do encerramento.</p>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button className="btn btn-outline" onClick={carregar}>Atualizar</button>
-          <button className="btn btn-primary" onClick={() => baixar("/admin/apuracao/pdf", "apuracao-geral.pdf")}>
+        <div className="marcas">
+          <button type="button" className="btn btn-outline" onClick={carregar}>Atualizar</button>
+          <button type="button" className="btn btn-primary" onClick={() => baixar("/admin/apuracao/pdf", "apuracao-geral.pdf")}>
             Baixar PDF Geral
           </button>
         </div>
       </div>
 
-      {err ? <div className="error" style={{ marginTop: 10 }}>{err}</div> : null}
+      {err && <div className="error" role="alert">{err}</div>}
+      {!data && !err && <p className="page-subtitle">Carregando...</p>}
+      {data?.length === 0 && <p className="page-subtitle">Nenhuma turma cadastrada.</p>}
 
-      <div className="list" style={{ marginTop: 12 }}>
-        {data.map((t) => (
-          <div key={t.id} className="card">
-            <div className="row">
-              <div>
-                <div style={{ fontWeight: 900, color: "var(--blue-dark)" }}>
-                  {t.nome} — {t.periodo}
-                </div>
-                <div style={{ marginTop: 6, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                  {badge(t.status)}
-                  {t.status !== "ENCERRADA" ? <span className="badge">Parcial: {t.totalVotos} voto(s)</span> : t.semVotos ? <span className="badge">Sem votos</span> : t.empate ? <span className="badge badge-closed">EMPATE</span> : <span className="badge">Vencedora: {t.vencedor ?? "-"}</span>}
-                </div>
+      {data?.map((t) => (
+        <article key={t.id} className="card">
+          <div className="row">
+            <div>
+              <h2 className="nome-turma">{t.nome} ({t.periodo})</h2>
+              <div className="marcas">
+                <Situacao status={t.status} />
+                <span className="badge">{resultado(t)}</span>
               </div>
-              <button className="btn btn-outline" onClick={() => baixar(`/admin/turmas/${t.id}/resultado.pdf`, `resultado-turma-${t.id}.pdf`)}>
-                PDF da Turma
-              </button>
             </div>
-
-            <div className="grid" style={{ marginTop: 12 }}>
-              {t.chapas.map((c) => (
-                <div key={c.id} className="col-6">
-                  <div className="card" style={{ borderColor: "var(--border)" }}>
-                    <div style={{ fontWeight: 800 }}>{c.nome_chapa}</div>
-                    <div style={{ color: "var(--muted)", marginTop: 6 }}>
-                      <div><b>Rep:</b> {c.representante}</div>
-                      <div><b>Vice:</b> {c.vice}</div>
-                    </div>
-                    <div style={{ marginTop: 10, fontWeight: 900, color: "var(--blue-dark)" }}>
-                      {c.votos ?? 0} voto(s)
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <button type="button" className="btn btn-outline" aria-label={`PDF da Turma ${t.nome}`}
+              onClick={() => baixar(`/admin/turmas/${t.id}/resultado.pdf`, `resultado-turma-${t.id}.pdf`)}>
+              PDF da Turma
+            </button>
           </div>
-        ))}
-        {data.length === 0 ? <div style={{ color: "var(--muted)" }}>Nenhuma turma cadastrada.</div> : null}
-      </div>
-    </div>
+
+          <div className="grid">
+            {t.chapas.map((c) => (
+              <div key={c.id} className="col-6 card card-plano">
+                <b>{c.nome_chapa}</b>
+                <div className="page-subtitle"><b>Representante:</b> {c.representante}</div>
+                <div className="page-subtitle"><b>Vice:</b> {c.vice}</div>
+                <div className="votos">{contarVotos(c.votos ?? 0)}</div>
+              </div>
+            ))}
+          </div>
+        </article>
+      ))}
+    </main>
   );
 }

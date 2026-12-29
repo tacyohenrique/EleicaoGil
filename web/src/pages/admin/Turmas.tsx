@@ -1,17 +1,43 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, authHeader } from "../../api/client";
+import { Campo } from "../../components/Campo";
+import { Situacao } from "../../components/Situacao";
+import { contarChapas } from "../../textos";
 import type { Turma } from "../../types";
+import { JanelaPin } from "./JanelaPin";
+import { useSessaoAdmin } from "./sessao";
 
 type NewChapa = { nome_chapa: string; representante: string; vice: string };
+type PinNovo = { titulo: string; turma: string; pin: string };
 
 const emptyChapa = (): NewChapa => ({ nome_chapa: "", representante: "", vice: "" });
 
+const CAMPOS: [keyof NewChapa, string][] = [
+  ["nome_chapa", "nome da chapa"],
+  ["representante", "representante"],
+  ["vice", "vice"]
+];
+
+/** Diz o que falta para criar a turma, ou null se está tudo certo. */
+function conferir(chapas: NewChapa[], senha: string) {
+  if (senha.trim().length < 3) return "A senha dos alunos precisa ter pelo menos 3 caracteres.";
+  for (const [i, chapa] of chapas.entries()) {
+    const faltam = CAMPOS.filter(([campo]) => !chapa[campo].trim()).map(([, nome]) => nome);
+    if (faltam.length) return `Falta preencher na Chapa ${i + 1}: ${faltam.join(", ")}.`;
+  }
+  return null;
+}
+
 export default function AdminTurmas() {
+  const { sair, explicar } = useSessaoAdmin();
   const [exclusao, setExclusao] = useState<Turma | null>(null);
   const [edicao, setEdicao] = useState<Turma | null>(null);
-  const [turmas, setTurmas] = useState<Turma[]>([]);
+  const [turmas, setTurmas] = useState<Turma[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [erroLista, setErroLista] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [pinNovo, setPinNovo] = useState<PinNovo | null>(null);
+  const [ocupado, setOcupado] = useState(false);
 
   const [nome, setNome] = useState("");
   const [periodo, setPeriodo] = useState("2026");
@@ -25,16 +51,15 @@ export default function AdminTurmas() {
   const removeChapa = (i: number) => setChapas((prev) => prev.filter((_, idx) => idx !== i));
 
   async function carregar() {
-    setErr(null);
     try {
-      const data = await api<Turma[]>("/admin/turmas", { method: "GET", headers: authHeader() });
-      setTurmas(data);
-    } catch {
-      setErr("Falha ao carregar turmas (token expirado?).");
+      setTurmas(await api<Turma[]>("/admin/turmas", { headers: authHeader() }));
+      setErroLista(null);
+    } catch (e) {
+      setErroLista(explicar(e));
     }
   }
 
-  useEffect(() => { carregar(); }, []);
+  useEffect(() => { void carregar(); }, []);
 
   function editar(t: Turma) {
     setEdicao(t);
@@ -55,19 +80,20 @@ export default function AdminTurmas() {
     setChapas([emptyChapa()]);
   }
 
-  async function criar() {
-    setErr(null);
+  async function criar(e: FormEvent) {
+    e.preventDefault();
+    if (ocupado) return;
     setMsg(null);
+    const falta = conferir(chapas, edicao && !senhaAluno ? "sem alteração" : senhaAluno);
+    setErr(falta);
+    if (falta) return;
 
-    const chapasFilled = chapas.filter((c) => c.nome_chapa.trim());
-    if (chapasFilled.length === 0) { setErr("Preencha ao menos uma chapa."); return; }
-    if (!edicao && !senhaAluno.trim()) { setErr("Defina uma senha para os alunos."); return; }
-
+    setOcupado(true);
     try {
       if (edicao) {
         await api(`/admin/turmas/${edicao.id}`, {
           method: "PUT", headers: authHeader(),
-          body: JSON.stringify({ nome, periodo, status: edicao.status, senha_aluno: senhaAluno || undefined, chapas: chapasFilled })
+          body: JSON.stringify({ nome, periodo, status: edicao.status, senha_aluno: senhaAluno || undefined, chapas })
         });
         limpar();
         setMsg("Turma atualizada.");
@@ -77,30 +103,39 @@ export default function AdminTurmas() {
       const resp = await api<{ id: number; pin: string }>("/admin/turmas", {
         method: "POST",
         headers: authHeader(),
-        body: JSON.stringify({ nome, periodo, senha_aluno: senhaAluno, chapas: chapasFilled })
+        body: JSON.stringify({ nome, periodo, senha_aluno: senhaAluno, chapas })
       });
-      setMsg(`Turma criada! PIN da urna (anote agora): ${resp.pin}`);
+      setPinNovo({ titulo: "Turma criada", turma: `${nome} (${periodo})`, pin: resp.pin });
       setNome("");
       setSenhaAluno("");
       setChapas([emptyChapa()]);
       await carregar();
-    } catch {
-      setErr("Não foi possível criar. Verifique se os nomes das chapas são únicos e a senha tem pelo menos 3 caracteres.");
+    } catch (e) {
+      setErr(explicar(e, {
+        CHAPAS_DUPLICADAS: "Duas chapas estão com o mesmo nome. Troque um deles.",
+        INVALID_BODY: "Confira os campos. A senha dos alunos vai de 3 a 40 caracteres."
+      }));
+    } finally {
+      setOcupado(false);
     }
   }
 
-  async function regenPin(turmaId: number) {
+  async function regenPin(turma: Turma) {
+    if (ocupado) return;
+    if (!confirm(`Trocar o PIN de ${turma.nome}? O PIN antigo para de valer, e a urna aberta com ele vai pedir o novo.`)) return;
     setErr(null);
     setMsg(null);
+    setOcupado(true);
     try {
-      const resp = await api<{ pin: string }>(`/admin/turmas/${turmaId}/regen-pin`, {
+      const resp = await api<{ pin: string }>(`/admin/turmas/${turma.id}/regen-pin`, {
         method: "POST",
         headers: authHeader()
       });
-      setMsg(`Novo PIN da urna (anote agora): ${resp.pin}`);
-      await carregar();
-    } catch {
-      setErr("Falha ao regerar PIN.");
+      setPinNovo({ titulo: "Novo PIN da urna", turma: `${turma.nome} (${turma.periodo})`, pin: resp.pin });
+    } catch (e) {
+      setErroLista(explicar(e));
+    } finally {
+      setOcupado(false);
     }
   }
 
@@ -127,14 +162,8 @@ export default function AdminTurmas() {
     } catch { setErr("Não foi possível excluir. Confira o nome, a senha e a situação da turma."); }
   }
 
-  const badge = (s: Turma["status"]) => {
-    if (s === "ABERTA")    return <span className="badge badge-open">ABERTA</span>;
-    if (s === "ENCERRADA") return <span className="badge badge-closed">ENCERRADA</span>;
-    return <span className="badge badge-wait">NÃO INICIADA</span>;
-  };
-
   return (
-    <div className="container">
+    <main className="container pilha">
       {exclusao && <dialog open aria-labelledby="confirmar-exclusao">
         <form onSubmit={event => {
           event.preventDefault();
@@ -149,156 +178,135 @@ export default function AdminTurmas() {
           <button type="submit" className="btn btn-danger">Confirmar exclusão</button>
         </form>
       </dialog>}
-      <div style={{ marginBottom: 20 }}>
-        <p className="page-title">Turmas (Admin)</p>
+      <div>
+        <h1 className="page-title">Turmas</h1>
         <p className="page-subtitle">
           Cada turma tem um <b>PIN da urna</b> (gerado automaticamente, só para o mesário) e uma
           <b> senha dos alunos</b> (você define, para consulta das chapas e resultado).
         </p>
       </div>
 
-      {err && <div className="error" style={{ marginBottom: 12 }}>{err}</div>}
-      {msg && <div className="success" style={{ marginBottom: 12 }}>{msg}</div>}
+      <form className="card" onSubmit={criar}>
+        <h2 className="titulo-secao">{edicao ? "Editar turma" : "Criar turma"}</h2>
 
-      {/* ── Formulário ── */}
-      <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginTop: 0, marginBottom: 16, color: "var(--blue-dark)" }}>Criar Turma</h3>
-
-        <div className="grid" style={{ marginBottom: 16 }}>
+        <div className="grid">
           <div className="col-6">
-            <label>Nome da Turma</label>
-            <input className="input" value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Ex.: 2º DS A" />
+            <Campo rotulo="Nome da turma" value={nome} onChange={(e) => setNome(e.target.value)}
+              placeholder="Ex.: 2º DS A" required />
           </div>
           <div className="col-6">
-            <label>Período/Série</label>
-            <input className="input" value={periodo} onChange={(e) => setPeriodo(e.target.value)} placeholder="Ex.: 2026" />
+            <Campo rotulo="Período ou série" value={periodo} onChange={(e) => setPeriodo(e.target.value)}
+              placeholder="Ex.: 2026" required />
           </div>
           <div className="col-6">
-            <label>Senha dos alunos</label>
-            <input
-              className="input"
-              value={senhaAluno}
-              onChange={(e) => setSenhaAluno(e.target.value)}
-              placeholder="Ex.: turmaA2026"
-              autoComplete="off"
-            />
-            <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-              Mín. 3 caracteres. Compartilhe com os alunos para acessar o painel de consulta.
-            </div>
+            <Campo rotulo="Senha dos alunos" value={senhaAluno} onChange={(e) => setSenhaAluno(e.target.value)}
+              placeholder="Ex.: turmaA2026" autoComplete="off" maxLength={40} required={!edicao}
+              ajuda="Mínimo de 3 caracteres. Compartilhe com a turma para abrir o painel de consulta." />
           </div>
         </div>
 
         <hr className="divider" />
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {edicao?.totalVotos ? <p>As chapas ficam bloqueadas após o primeiro voto para preservar a apuração.</p> : null}
-          <fieldset disabled={Boolean(edicao?.totalVotos)} style={{ border: 0, padding: 0 }}>
+        <div className="list">
           {chapas.map((c, i) => (
-            <div key={i} className="chapa-section">
+            <fieldset key={i} disabled={Boolean(edicao?.totalVotos)} className="chapa-section">
+              <legend className="so-leitor">Chapa {i + 1}</legend>
               <div className="chapa-section-header">
-                <span className="chapa-section-title">Chapa {i + 1}</span>
+                <span className="chapa-section-title" aria-hidden>Chapa {i + 1}</span>
                 {chapas.length > 1 && (
-                  <button className="btn btn-sm btn-danger" onClick={() => removeChapa(i)}>
+                  <button type="button" className="btn btn-sm btn-danger" onClick={() => removeChapa(i)}
+                    aria-label={`Remover a chapa ${i + 1}`}>
                     Remover
                   </button>
                 )}
               </div>
               <div className="grid">
                 <div className="col-6">
-                  <label>Nome da chapa</label>
-                  <input className="input" value={c.nome_chapa}
-                    onChange={(e) => updateChapa(i, "nome_chapa", e.target.value)}
-                    placeholder="Ex.: Chapa União" />
+                  <Campo rotulo="Nome da chapa" value={c.nome_chapa} placeholder="Ex.: Chapa União"
+                    onChange={(e) => updateChapa(i, "nome_chapa", e.target.value)} />
                 </div>
                 <div className="col-6">
-                  <label>Representante</label>
-                  <input className="input" value={c.representante}
-                    onChange={(e) => updateChapa(i, "representante", e.target.value)}
-                    placeholder="Nome completo" />
+                  <Campo rotulo="Representante" value={c.representante} placeholder="Nome completo"
+                    onChange={(e) => updateChapa(i, "representante", e.target.value)} />
                 </div>
                 <div className="col-6">
-                  <label>Vice</label>
-                  <input className="input" value={c.vice}
-                    onChange={(e) => updateChapa(i, "vice", e.target.value)}
-                    placeholder="Nome completo" />
+                  <Campo rotulo="Vice" value={c.vice} placeholder="Nome completo"
+                    onChange={(e) => updateChapa(i, "vice", e.target.value)} />
                 </div>
               </div>
-            </div>
+            </fieldset>
           ))}
-          </fieldset>
         </div>
 
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
+        {err && <div className="error" role="alert">{err}</div>}
+
+        <div className="acoes">
+          {edicao && <button type="button" onClick={limpar}>Cancelar edição</button>}
+          {edicao?.totalVotos ? <p>As chapas ficam bloqueadas após o primeiro voto para preservar a apuração.</p> : null}
           {!edicao?.totalVotos && chapas.length < 10 && (
-            <button className="btn btn-outline" onClick={addChapa}>+ Adicionar chapa</button>
+            <button type="button" className="btn btn-outline" onClick={addChapa}>+ Adicionar chapa</button>
           )}
-          {edicao && <button className="btn btn-outline" onClick={limpar}>Cancelar edição</button>}
-          <button className="btn btn-primary" onClick={criar} disabled={!nome || !periodo || (!edicao && !senhaAluno)}>
+          <button type="submit" className="btn btn-primary" aria-disabled={ocupado}>
             {edicao ? "Salvar alterações" : "Criar turma e gerar PIN"}
           </button>
-          <button className="btn btn-outline" onClick={carregar}>Recarregar</button>
         </div>
-      </div>
+      </form>
 
-      {/* ── Lista ── */}
-      <div className="card">
-        <div className="row" style={{ marginBottom: 14 }}>
-          <h3 style={{ margin: 0, color: "var(--blue-dark)" }}>Turmas cadastradas</h3>
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={() => { localStorage.removeItem("admin_token"); location.href = "/admin/login"; }}
-          >
-            Sair
-          </button>
+      <section className="card">
+        <div className="row">
+          <h2 className="titulo-secao">Turmas cadastradas</h2>
+          <div className="marcas">
+            <button type="button" className="btn btn-outline btn-sm" onClick={carregar}>Atualizar</button>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => sair()}>Sair</button>
+          </div>
         </div>
+
+        {erroLista && <div className="error" role="alert">{erroLista}</div>}
+        {msg && <div className="success" role="status">{msg}</div>}
+        {!turmas && !erroLista && <p className="page-subtitle">Carregando...</p>}
+        {turmas?.length === 0 && <p className="page-subtitle">Nenhuma turma cadastrada.</p>}
 
         <div className="list">
-          {turmas.length === 0 && (
-            <div style={{ color: "var(--muted)", padding: "12px 0" }}>Nenhuma turma cadastrada.</div>
-          )}
-          {turmas.map((t) => (
-            <div key={t.id} className="card" style={{ boxShadow: "none" }}>
+          {turmas?.map((t) => (
+            <article key={t.id} className="card card-plano">
               <div className="row">
                 <div>
-                  <div style={{ fontWeight: 800, color: "var(--blue-dark)", fontSize: 15 }}>
-                    {t.nome} — {t.periodo}
-                  </div>
-                  <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    {badge(t.status)}
+                  <h3 className="nome-turma">{t.nome} ({t.periodo})</h3>
+                  <div className="marcas">
+                    <Situacao status={t.status} />
                     {!!t.reaberturas && <span role="alert">Atenção: turma reaberta após encerramento.</span>}
-                    {t.pin_hint && <span className="badge">{t.pin_hint}</span>}
-                    <span className="badge">{t.chapas.length} chapa(s)</span>
+                    <span className="badge">{contarChapas(t.chapas.length)}</span>
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button className="btn btn-outline btn-sm" onClick={() => editar(t)}>Editar</button>
-                  {t.status === "ABERTA" && <button className="btn btn-outline btn-sm" onClick={() => encerrar(t)}>Encerrar</button>}
-                  <button className="btn btn-outline btn-sm" onClick={() => regenPin(t.id)}>
-                    Regerar PIN
+                <div className="marcas">
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => editar(t)}>Editar</button>
+                  {t.status === "ABERTA" && <button type="button" className="btn btn-outline btn-sm" onClick={() => encerrar(t)}>Encerrar</button>}
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => regenPin(t)}
+                    aria-label={`Trocar PIN de ${t.nome}`}>
+                    Trocar PIN
                   </button>
-                  <button className="btn btn-danger btn-sm" style={{ marginLeft: 24 }} disabled={t.status === "ABERTA"} onClick={() => deletar(t)}>
+                  <button type="button" className="btn btn-danger btn-sm" style={{ marginLeft: 24 }} disabled={t.status === "ABERTA"} onClick={() => deletar(t)}
+                    aria-label={`Excluir ${t.nome}`}>
                     Excluir
                   </button>
                 </div>
               </div>
 
-              <div className="grid" style={{ marginTop: 12 }}>
+              <div className="grid">
                 {t.chapas.map((c) => (
-                  <div key={c.id} className="col-6">
-                    <div className="card" style={{ boxShadow: "none", background: "var(--bg)" }}>
-                      <div style={{ fontWeight: 700, color: "var(--blue-dark)" }}>{c.nome_chapa}</div>
-                      <div style={{ color: "var(--muted)", marginTop: 4, fontSize: 13 }}>
-                        <div><b>Rep:</b> {c.representante}</div>
-                        <div><b>Vice:</b> {c.vice}</div>
-                      </div>
-                    </div>
+                  <div key={c.id} className="col-6 card card-plano">
+                    <b>{c.nome_chapa}</b>
+                    <div className="page-subtitle"><b>Representante:</b> {c.representante}</div>
+                    <div className="page-subtitle"><b>Vice:</b> {c.vice}</div>
                   </div>
                 ))}
               </div>
-            </div>
+            </article>
           ))}
         </div>
-      </div>
-    </div>
+      </section>
+
+      {pinNovo && <JanelaPin {...pinNovo} onFechar={() => setPinNovo(null)} />}
+    </main>
   );
 }

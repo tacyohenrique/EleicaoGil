@@ -20,11 +20,13 @@ services:
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
       - PIN_RATE_LIMIT_MAX=5
       - PIN_RATE_LIMIT_WINDOW_SECONDS=60
+      - PROXIES_CONFIAVEIS=1
       - VOTE_COOLDOWN_SECONDS=${VOTE_COOLDOWN_SECONDS:-10}
     volumes:
       - eleicao_data:/data
     ports:
-      - "3001:3001"
+      # Só este computador acessa a API direto. Os aparelhos entram pelo nginx, na 8080.
+      - "127.0.0.1:3001:3001"
 
   web:
     build: ./web

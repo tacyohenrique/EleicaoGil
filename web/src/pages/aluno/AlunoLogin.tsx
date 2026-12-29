@@ -1,99 +1,87 @@
-import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
-import { api } from "../../api/client";
+import { useEffect, useState, type FormEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { api, mensagemDeErro } from "../../api/client";
+import { Campo } from "../../components/Campo";
 import type { Turma } from "../../types";
 
 export default function AlunoLogin() {
   const nav = useNavigate();
-  const [turmas, setTurmas] = useState<Turma[]>([]);
+  const aviso: string | undefined = useLocation().state?.aviso;
+  const [turmas, setTurmas] = useState<Turma[] | null>(null);
   const [turmaId, setTurmaId] = useState<number | "">("");
   const [senha, setSenha] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [erroLista, setErroLista] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    api<Turma[]>("/public/turmas", { method: "GET" })
-      .then(setTurmas)
-      .catch(() => setErr("Não foi possível carregar as turmas."));
-  }, []);
+  async function carregar() {
+    try {
+      setTurmas(await api<Turma[]>("/public/turmas"));
+      setErroLista(null);
+    } catch (e) {
+      setErroLista(mensagemDeErro(e));
+    }
+  }
 
-  async function entrar() {
-    if (!turmaId || !senha) return;
+  useEffect(() => { void carregar(); }, []);
+
+  async function entrar(e: FormEvent) {
+    e.preventDefault();
+    if (loading) return;
     setErr(null);
     setLoading(true);
     try {
-      const resp = await api<{ token: string; turmaId: number }>("/aluno/entrar", {
+      const resp = await api<{ token: string }>("/aluno/entrar", {
         method: "POST",
         body: JSON.stringify({ turmaId, senha })
       });
       sessionStorage.setItem("aluno_token", resp.token);
       nav("/aluno/painel");
-    } catch (e: any) {
-      const raw = e?.message || "";
-      try {
-        const j = JSON.parse(raw);
-        if (j?.error === "SENHA_NAO_CONFIGURADA")
-          setErr("Esta turma ainda não tem senha configurada. Fale com o admin.");
-        else if (j?.error === "TOO_MANY_ATTEMPTS")
-          setErr(`Muitas tentativas. Aguarde ${j.retryAfterSeconds ?? ""}s.`);
-        else
-          setErr("Senha incorreta.");
-      } catch {
-        setErr("Senha incorreta.");
-      }
-    } finally {
+    } catch (e) {
+      setErr(mensagemDeErro(e, {
+        INVALID_SENHA: "Senha incorreta.",
+        SENHA_NAO_CONFIGURADA: "Esta turma ainda não tem senha. Fale com a administração."
+      }));
       setLoading(false);
     }
   }
 
   return (
-    <div className="container">
-      <div className="card" style={{ maxWidth: 480, margin: "0 auto" }}>
-        <h2 style={{ marginTop: 0, color: "var(--blue-dark)" }}>Área do Aluno</h2>
-        <p className="page-subtitle" style={{ marginBottom: 20 }}>
-          Selecione sua turma e informe a senha para visualizar as chapas e o resultado da votação.
-        </p>
+    <main className="container">
+      <form className="card card-estreito pilha" onSubmit={entrar}>
+        <div>
+          <h1 className="page-title">Área do aluno</h1>
+          <p className="page-subtitle">
+            Selecione sua turma e informe a senha para ver as chapas e o resultado da votação.
+          </p>
+        </div>
 
-        <div style={{ marginBottom: 14 }}>
-          <label>Turma</label>
-          <select
-            className="input"
-            value={turmaId}
-            onChange={(e) => setTurmaId(e.target.value ? Number(e.target.value) : "")}
-          >
-            <option value="">Selecione sua turma...</option>
-            {turmas.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.nome} — {t.periodo}
-              </option>
-            ))}
+        {aviso && !err && <div className="aviso" role="status">{aviso}</div>}
+        {erroLista && (
+          <div className="error row" role="alert">
+            {erroLista}
+            <button type="button" className="btn btn-outline btn-sm" onClick={carregar}>Tentar de novo</button>
+          </div>
+        )}
+
+        <div>
+          <label htmlFor="turma">Turma</label>
+          <select id="turma" className="input" required value={turmaId}
+            onChange={(e) => setTurmaId(Number(e.target.value) || "")}>
+            <option value="">{turmas || erroLista ? "Selecione sua turma..." : "Carregando..."}</option>
+            {turmas?.map((t) => <option key={t.id} value={t.id}>{t.nome} ({t.periodo})</option>)}
           </select>
         </div>
 
-        <div style={{ marginBottom: 14 }}>
-          <label>Senha da turma</label>
-          <input
-            className="input"
-            type="password"
-            value={senha}
-            onChange={(e) => setSenha(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && entrar()}
-            placeholder="Informe a senha"
-            autoComplete="off"
-          />
-        </div>
+        <Campo rotulo="Senha da turma" type="password" placeholder="Informe a senha" autoComplete="off" required
+          value={senha} onChange={(e) => setSenha(e.target.value)} />
 
-        {err && <div className="error" style={{ marginBottom: 12 }}>{err}</div>}
+        {err && <div className="error" role="alert">{err}</div>}
 
-        <button
-          className="btn btn-primary"
-          style={{ width: "100%" }}
-          onClick={entrar}
-          disabled={!turmaId || !senha || loading}
-        >
-          {loading ? "Entrando..." : "Entrar"}
+        <button type="submit" className="btn btn-primary" aria-disabled={loading}>
+          {loading ? "Entrando…" : "Entrar"}
         </button>
-      </div>
-    </div>
+      </form>
+    </main>
   );
 }

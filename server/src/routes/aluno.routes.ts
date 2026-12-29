@@ -4,7 +4,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db.js";
 import { verifyPassword } from "../auth/password.js";
-import { checkRateLimit } from "../utils/rateLimit.js";
+import { conferirComLimite, responderEspera } from "../utils/rateLimit.js";
 import { signAlunoToken, verifyToken, type AlunoTokenPayload } from "../auth/jwt.js";
 
 export const alunoRouter = Router();
@@ -22,13 +22,6 @@ alunoRouter.post("/entrar", asyncRoute(async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: "INVALID_BODY" });
 
   const { turmaId, senha } = parsed.data;
-  const ip = req.ip || "";
-
-  const rl = checkRateLimit(`aluno:${ip}:${turmaId}`, max, windowSeconds);
-  if (!rl.ok) {
-    const retry = Math.max(0, Math.ceil((rl.resetAt - Date.now()) / 1000));
-    return res.status(429).json({ error: "TOO_MANY_ATTEMPTS", retryAfterSeconds: retry });
-  }
 
   const turma = db
     .prepare("SELECT id, senha_aluno_hash FROM turmas WHERE id = ?")
@@ -40,7 +33,10 @@ alunoRouter.post("/entrar", asyncRoute(async (req, res) => {
     return res.status(403).json({ error: "SENHA_NAO_CONFIGURADA" });
   }
 
-  const ok = await verifyPassword(senha, turma.senha_aluno_hash);
+  const { ok, esperarSegundos } = await conferirComLimite(`aluno:${req.ip || ""}:${turmaId}`, max, windowSeconds, () =>
+    verifyPassword(senha, turma.senha_aluno_hash)
+  );
+  if (esperarSegundos) return responderEspera(res, esperarSegundos);
   if (!ok) return res.status(401).json({ error: "INVALID_SENHA" });
 
   const token = signAlunoToken({ type: "aluno", turmaId });
