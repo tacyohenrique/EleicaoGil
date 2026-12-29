@@ -82,8 +82,12 @@ test("a sexta senha errada é barrada só no aparelho que errou", async () => {
   const erradas = await Promise.all(
     Array.from({ length: 8 }, () => pedir("/aluno/entrar", { ip, data: { turmaId, senha: "errada" } }))
   );
-  assert.deepEqual(erradas.map(e => e.status), [401, 401, 401, 401, 401, 429, 429, 429]);
-  assert.ok(Number(erradas.at(-1).espera) > 0 && erradas.at(-1).retryAfterSeconds <= 60);
+  // A ordem de chegada ao servidor pode diferir da ordem de envio do Promise.all.
+  assert.deepEqual(erradas.map(e => e.status).sort((a, b) => a - b), [401, 401, 401, 401, 401, 429, 429, 429]);
+  for (const bloqueada of erradas.filter(e => e.status === 429)) {
+    assert.ok(bloqueada.retryAfterSeconds > 0 && bloqueada.retryAfterSeconds <= 60);
+    assert.equal(Number(bloqueada.espera), bloqueada.retryAfterSeconds);
+  }
 
   const certa = { turmaId, senha: senhaTurma };
   assert.equal((await pedir("/aluno/entrar", { ip, data: certa })).status, 429);
